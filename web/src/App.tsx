@@ -1,0 +1,1164 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Bell,
+  Building2,
+  Code2,
+  Copy,
+  Eye,
+  EyeOff,
+  GraduationCap,
+  History,
+  Home,
+  Lock,
+  Menu,
+  Moon,
+  Plus,
+  Receipt,
+  Shield,
+  Smartphone,
+  Sun,
+  Tv,
+  Wifi,
+  X,
+  Zap,
+} from 'lucide-react';
+import {
+  DEFAULT_FORUM_TOPICS,
+  type ForumTopic,
+  type TransactionRecord,
+} from './lib/catalog';
+import {
+  detectNetworkFromPhone,
+  formatNaira,
+  isValidNigerianPhone,
+  normalizeNigerianPhone,
+  SUPPORT_INFO,
+} from './lib/phone';
+import {
+  clearSessionTokens,
+  EDGE_FUNCTIONS,
+  gw,
+  setSessionTokens,
+  type GatewayAuthResponse,
+  type GatewayUser,
+} from './lib/gateway';
+import { DrDataLogo, NetworkPill, ProviderBadge } from './components/Badges';
+import { CustomerSupportCard, ReceiptModal } from './components/Modals';
+import { OtpCodeForm } from './components/OtpCodeForm';
+import {
+  AirtimeView,
+  BillsView,
+  DataView,
+  DevForumView,
+  DynamicAccountView,
+  HistoryView,
+  SecurityView,
+} from './components/ServiceViews';
+
+type Page =
+  | 'home'
+  | 'airtime'
+  | 'data'
+  | 'bills'
+  | 'dynamic'
+  | 'history'
+  | 'forum'
+  | 'security';
+
+interface UserState {
+  fullName: string;
+  email: string;
+  phone: string;
+  avatarUrl?: string;
+  walletBalance: number;
+  cashbackBalance: number;
+  permAccountNumber: string;
+  permBankName: string;
+}
+
+export function App() {
+  const [darkMode, setDarkMode] = useState(false);
+  const [stage, setStage] = useState<'auth' | 'create_pin' | 'app'>('auth');
+  const [authMode, setAuthMode] = useState<
+    'login' | 'signup' | 'signup_otp' | 'forgot' | 'forgot_otp' | 'reset_password'
+  >('login');
+  const [page, setPage] = useState<Page>('home');
+  const [billsTab, setBillsTab] = useState<'electricity' | 'cable' | 'education'>('electricity');
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [balanceHidden, setBalanceHidden] = useState(false);
+  const [locked, setLocked] = useState(false);
+  const [lockPin, setLockPin] = useState('');
+
+  // Auth & OTP form fields
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [newResetPassword, setNewResetPassword] = useState('');
+  const [confirmResetPassword, setConfirmResetPassword] = useState('');
+  const [otpEmail, setOtpEmail] = useState('');
+  const [otpNonce, setOtpNonce] = useState(0);
+  const [otpLoading, setOtpLoading] = useState(false);
+  const [otpError, setOtpError] = useState<string | null>(null);
+  const [otpInfo, setOtpInfo] = useState<string | null>(null);
+  const [recoveryAccessToken, setRecoveryAccessToken] = useState<string | null>(null);
+  const [recoveryRefreshToken, setRecoveryRefreshToken] = useState<string | null>(null);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [pinHash, setPinHash] = useState('');
+  const [newPin, setNewPin] = useState('');
+  const [confirmPin, setConfirmPin] = useState('');
+
+  const [user, setUser] = useState<UserState | null>(null);
+  const [transactions, setTransactions] = useState<TransactionRecord[]>([]);
+  const [dynamicAccount, setDynamicAccount] = useState<{
+    bank: string;
+    number: string;
+    name: string;
+    expires: string;
+  } | null>(null);
+  const [apiKey, setApiKey] = useState('');
+  const [webhookUrl, setWebhookUrl] = useState('');
+  const [dailyCalls, setDailyCalls] = useState(0);
+  const [topics, setTopics] = useState<ForumTopic[]>(DEFAULT_FORUM_TOPICS);
+  const [activeReceipt, setActiveReceipt] = useState<TransactionRecord | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', darkMode);
+  }, [darkMode]);
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast((prev) => (prev === msg ? null : prev)), 3200);
+  };
+
+  const detectedAuthNet = detectNetworkFromPhone(phone);
+
+  const enterSignedInUser = (u: GatewayUser | undefined, fallbackEmail: string, fallbackName = '', fallbackPhone = '') => {
+    const resolvedEmail = u?.email || fallbackEmail;
+    const resolvedName =
+      u?.user_metadata?.full_name ||
+      u?.user_metadata?.fullname ||
+      fallbackName ||
+      resolvedEmail.split('@')[0] ||
+      'Dr Data User';
+    const resolvedPhone = u?.user_metadata?.phone || fallbackPhone;
+    setUser({
+      fullName: resolvedName,
+      email: resolvedEmail,
+      phone: resolvedPhone,
+      walletBalance: 0,
+      cashbackBalance: 0,
+      permAccountNumber: '—',
+      permBankName: 'Pending setup',
+    });
+    setStage(pinHash ? 'app' : 'create_pin');
+  };
+
+  const handleAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setOtpError(null);
+    setOtpInfo(null);
+
+    if (authMode === 'forgot') {
+      const cleanEmail = email.trim();
+      if (!cleanEmail.includes('@')) return showToast('Enter a valid email address.');
+      setAuthLoading(true);
+      await gw('/auth/v1/recover', {
+        method: 'POST',
+        body: { email: cleanEmail },
+        accessToken: '',
+      });
+      setAuthLoading(false);
+      // Always show the same neutral confirmation regardless of response.
+      setOtpEmail(cleanEmail);
+      setOtpNonce((n) => n + 1);
+      setOtpInfo('If that email exists, we sent a code');
+      setAuthMode('forgot_otp');
+      showToast('If that email exists, we sent a code');
+      return;
+    }
+
+    if (authMode === 'reset_password') {
+      if (newResetPassword.length < 6) {
+        return showToast('Password must be at least 6 characters.');
+      }
+      if (newResetPassword !== confirmResetPassword) {
+        return showToast('Passwords do not match.');
+      }
+      if (!recoveryAccessToken) {
+        setAuthMode('forgot');
+        return showToast('Reset session expired. Request a new code.');
+      }
+      setAuthLoading(true);
+      const res = await gw<GatewayUser>('/auth/v1/user', {
+        method: 'PUT',
+        body: { password: newResetPassword },
+        accessToken: recoveryAccessToken,
+      });
+      setAuthLoading(false);
+      if (!res.ok) return showToast(res.error ?? 'Could not update password.');
+      setSessionTokens(recoveryAccessToken, recoveryRefreshToken);
+      const userObj = res.data ?? (await gw<GatewayUser>('/auth/v1/user', { method: 'GET' })).data ?? undefined;
+      setRecoveryAccessToken(null);
+      setRecoveryRefreshToken(null);
+      setNewResetPassword('');
+      setConfirmResetPassword('');
+      enterSignedInUser(userObj, otpEmail);
+      return;
+    }
+
+    if (!email.includes('@') || password.length < 6) {
+      return showToast('Enter a valid email and password (min 6 chars).');
+    }
+    if (authMode === 'signup' && (!name.trim() || !isValidNigerianPhone(phone))) {
+      return showToast('Enter your full name and a valid Nigerian phone number.');
+    }
+    if (authMode === 'signup' && password !== confirmPassword) {
+      return showToast('Passwords do not match.');
+    }
+
+    const cleanEmail = email.trim();
+    const normPhone = normalizeNigerianPhone(phone || '08031234567');
+    setAuthLoading(true);
+
+    if (authMode === 'signup') {
+      const res = await gw<GatewayAuthResponse>('/auth/v1/signup', {
+        method: 'POST',
+        body: {
+          email: cleanEmail,
+          password,
+          data: { fullname: name.trim(), full_name: name.trim(), phone: normPhone },
+        },
+        accessToken: '',
+      });
+      setAuthLoading(false);
+      if (!res.ok) return showToast(res.error ?? 'Sign up failed.');
+
+      if (res.data?.access_token) {
+        setSessionTokens(res.data.access_token, res.data.refresh_token ?? null);
+        enterSignedInUser(res.data.user, cleanEmail, name.trim(), normPhone);
+      } else {
+        // Project requires email confirmation via OTP code
+        setOtpEmail(cleanEmail);
+        setOtpNonce((n) => n + 1);
+        setOtpInfo(`We sent a verification code to ${cleanEmail}.`);
+        setAuthMode('signup_otp');
+      }
+      return;
+    }
+
+    // Sign in
+    const res = await gw<GatewayAuthResponse>('/auth/v1/token', {
+      method: 'POST',
+      query: { grant_type: 'password' },
+      body: { email: cleanEmail, password },
+      accessToken: '',
+    });
+    setAuthLoading(false);
+    if (!res.ok || !res.data?.access_token) {
+      return showToast(res.error ?? 'Invalid email or password.');
+    }
+    setSessionTokens(res.data.access_token, res.data.refresh_token ?? null);
+    enterSignedInUser(res.data.user, cleanEmail);
+  };
+
+  const handleVerifySignUpOtp = async (code: string) => {
+    setOtpLoading(true);
+    setOtpError(null);
+    const res = await gw<GatewayAuthResponse>('/auth/v1/verify', {
+      method: 'POST',
+      body: { type: 'signup', email: otpEmail, token: code },
+      accessToken: '',
+    });
+    setOtpLoading(false);
+    if (!res.ok) return setOtpError(res.error ?? 'That code is incorrect or expired.');
+    if (res.data?.access_token) {
+      setSessionTokens(res.data.access_token, res.data.refresh_token ?? null);
+      enterSignedInUser(res.data.user, otpEmail, name.trim(), normalizeNigerianPhone(phone));
+    } else {
+      setAuthMode('login');
+      showToast('Email verified! Please sign in.');
+    }
+  };
+
+  const handleResendSignUpOtp = async () => {
+    setOtpLoading(true);
+    setOtpError(null);
+    const res = await gw('/auth/v1/resend', {
+      method: 'POST',
+      body: { type: 'signup', email: otpEmail },
+      accessToken: '',
+    });
+    setOtpLoading(false);
+    if (!res.ok) return setOtpError(res.error ?? 'Could not resend code.');
+    setOtpNonce((n) => n + 1);
+    setOtpInfo(`A new code was sent to ${otpEmail}.`);
+  };
+
+  const handleVerifyRecoveryOtp = async (code: string) => {
+    setOtpLoading(true);
+    setOtpError(null);
+    const res = await gw<GatewayAuthResponse>('/auth/v1/verify', {
+      method: 'POST',
+      body: { type: 'recovery', email: otpEmail, token: code },
+      accessToken: '',
+    });
+    setOtpLoading(false);
+    if (!res.ok || !res.data?.access_token) {
+      return setOtpError(res.error ?? 'That code is incorrect or expired.');
+    }
+    setRecoveryAccessToken(res.data.access_token);
+    setRecoveryRefreshToken(res.data.refresh_token ?? null);
+    setOtpInfo(null);
+    setAuthMode('reset_password');
+  };
+
+  const handleResendRecoveryOtp = async () => {
+    setOtpLoading(true);
+    setOtpError(null);
+    await gw('/auth/v1/recover', {
+      method: 'POST',
+      body: { email: otpEmail },
+      accessToken: '',
+    });
+    setOtpLoading(false);
+    setOtpNonce((n) => n + 1);
+    setOtpInfo('If that email exists, we sent a code');
+  };
+
+  const verifyPin = (pin: string) => pin === pinHash;
+
+  const executePurchase = async (p: {
+    serviceType: TransactionRecord['serviceType'];
+    provider: string;
+    recipient: string;
+    amount: number;
+    title: string;
+    customerName?: string;
+  }) => {
+    if (!user) return;
+    if (user.walletBalance < p.amount) {
+      return showToast('Insufficient wallet balance.');
+    }
+    const cashback = Math.round(p.amount * 0.02 * 100) / 100;
+    const reference = `DRD-${Date.now()}-${Math.floor(100 + Math.random() * 899)}`;
+
+    const res = await gw(EDGE_FUNCTIONS.gsubzVtuServices, {
+      method: 'POST',
+      body: {
+        service_type: p.serviceType,
+        provider: p.provider,
+        recipient: p.recipient,
+        amount: p.amount,
+        reference,
+      },
+    });
+    if (!res.ok) {
+      return showToast(res.error ?? 'Order failed. Please try again.');
+    }
+
+    const tokenOrDetails = 'Delivered instantly via Dr Data';
+    const tx: TransactionRecord = {
+      id: crypto.randomUUID(),
+      reference,
+      serviceType: p.serviceType,
+      provider: p.provider,
+      recipient: p.recipient,
+      amount: p.amount,
+      discountOrCashback: cashback,
+      status: 'SUCCESS',
+      tokenOrDetails,
+      customerName: p.customerName,
+      title: p.title,
+      createdAt: new Date().toLocaleString(),
+    };
+    setUser({
+      ...user,
+      walletBalance: user.walletBalance - p.amount,
+      cashbackBalance: user.cashbackBalance + cashback,
+    });
+    setTransactions((prev) => [tx, ...prev]);
+    setDailyCalls((c) => c + 1);
+    setActiveReceipt(tx);
+    showToast(`${p.title} successful`);
+  };
+
+  const creditWallet = (amount: number) => {
+    if (!user || amount <= 0) return;
+    const tx: TransactionRecord = {
+      id: crypto.randomUUID(),
+      reference: `FND-${Date.now()}`,
+      serviceType: 'WALLET_FUNDING',
+      provider: 'Dynamic Account',
+      recipient: user.permAccountNumber,
+      amount,
+      discountOrCashback: 0,
+      status: 'SUCCESS',
+      title: 'Wallet Funding',
+      createdAt: new Date().toLocaleString(),
+    };
+    setUser({ ...user, walletBalance: user.walletBalance + amount });
+    setTransactions((prev) => [tx, ...prev]);
+    setActiveReceipt(tx);
+    showToast(`Credited ${formatNaira(amount)}`);
+  };
+
+  const navItems: { id: Page; label: string; icon: React.ReactNode }[] = [
+    { id: 'home', label: 'Home', icon: <Home className="w-4 h-4" /> },
+    { id: 'airtime', label: 'Airtime', icon: <Smartphone className="w-4 h-4" /> },
+    { id: 'data', label: 'Data Bundles', icon: <Wifi className="w-4 h-4" /> },
+    { id: 'bills', label: 'Bills', icon: <Zap className="w-4 h-4" /> },
+    { id: 'dynamic', label: 'Dynamic Account', icon: <Building2 className="w-4 h-4" /> },
+    { id: 'history', label: 'History', icon: <History className="w-4 h-4" /> },
+    { id: 'forum', label: 'Dev Forum', icon: <Code2 className="w-4 h-4" /> },
+    { id: 'security', label: 'Security', icon: <Shield className="w-4 h-4" /> },
+  ];
+
+  if (stage === 'auth') {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-6 bg-[#F7F9FC] dark:bg-[#0A192F]">
+        <div className="w-full max-w-md rounded-3xl overflow-hidden shadow-xl border border-slate-200 dark:border-navy-outline bg-white dark:bg-navy-surface">
+          <div
+            className="p-7 text-white relative bg-cover bg-center"
+            style={{ backgroundImage: 'url(/wallet-hero-bg.jpg)' }}
+          >
+            <div className="absolute inset-0 bg-gradient-to-b from-black/25 to-black/60" />
+            <div className="relative flex items-center gap-3">
+              <DrDataLogo size={46} />
+              <div>
+                <h1 className="text-2xl font-extrabold tracking-tight">Dr Data</h1>
+                <p className="text-xs text-white/80">Instant VTU &amp; Bill Payments</p>
+              </div>
+            </div>
+            <p className="relative mt-4 text-sm text-white/90 font-medium">
+              {authMode === 'login'
+                ? 'Welcome back. Top up airtime, data & bills in seconds.'
+                : authMode === 'signup'
+                ? 'Open your free Dr Data wallet in under a minute.'
+                : authMode === 'signup_otp'
+                ? 'Verify your email with the code we sent.'
+                : authMode === 'forgot'
+                ? 'We will send a verification code to your email.'
+                : authMode === 'forgot_otp'
+                ? 'Enter your recovery code to continue.'
+                : 'Choose a strong new password for your account.'}
+            </p>
+          </div>
+          <div className="p-6 space-y-4">
+            <h2 className="text-xl font-bold text-slate-900 dark:text-white">
+              {authMode === 'login'
+                ? 'Sign In'
+                : authMode === 'signup'
+                ? 'Create Account'
+                : authMode === 'signup_otp'
+                ? 'Verify Your Email'
+                : authMode === 'forgot'
+                ? 'Reset Password'
+                : authMode === 'forgot_otp'
+                ? 'Enter Reset Code'
+                : 'Choose a New Password'}
+            </h2>
+          {authMode === 'signup_otp' ? (
+            <OtpCodeForm
+              description={`Enter the 6 to 10 digit code sent to ${otpEmail}.`}
+              countdownNonce={otpNonce}
+              loading={otpLoading}
+              error={otpError}
+              info={otpInfo}
+              submitLabel="Verify Code"
+              onVerify={handleVerifySignUpOtp}
+              onResend={handleResendSignUpOtp}
+            />
+          ) : authMode === 'forgot_otp' ? (
+            <OtpCodeForm
+              description={`If ${otpEmail} exists, enter the 6 to 10 digit code sent to your inbox.`}
+              countdownNonce={otpNonce}
+              loading={otpLoading}
+              error={otpError}
+              info={otpInfo}
+              submitLabel="Verify Code"
+              onVerify={handleVerifyRecoveryOtp}
+              onResend={handleResendRecoveryOtp}
+            />
+          ) : authMode === 'reset_password' ? (
+            <form onSubmit={handleAuthSubmit} className="space-y-3.5">
+              <input
+                type="password"
+                value={newResetPassword}
+                onChange={(e) => setNewResetPassword(e.target.value)}
+                placeholder="New Password (min 6 chars)"
+                className="w-full rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-4 py-3 text-sm"
+              />
+              <div>
+                <input
+                  type="password"
+                  value={confirmResetPassword}
+                  onChange={(e) => setConfirmResetPassword(e.target.value)}
+                  placeholder="Confirm New Password"
+                  className={`w-full rounded-xl border bg-transparent px-4 py-3 text-sm ${
+                    confirmResetPassword && confirmResetPassword !== newResetPassword
+                      ? 'border-red-500'
+                      : 'border-slate-300 dark:border-navy-outline'
+                  }`}
+                />
+                {confirmResetPassword && confirmResetPassword !== newResetPassword && (
+                  <p className="text-xs text-red-500 mt-1">Passwords do not match.</p>
+                )}
+              </div>
+              <button
+                type="submit"
+                disabled={authLoading}
+                className="w-full rounded-xl bg-brand hover:bg-brand-dark disabled:opacity-50 text-white py-3 text-sm font-semibold transition"
+              >
+                {authLoading ? 'Saving...' : 'Save New Password'}
+              </button>
+            </form>
+          ) : (
+          <form
+            onSubmit={handleAuthSubmit}
+            className="space-y-3.5"
+          >
+            {authMode === 'signup' && (
+              <input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Full Name"
+                className="w-full rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-4 py-3 text-sm"
+              />
+            )}
+            <input
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="Email address"
+              className="w-full rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-4 py-3 text-sm"
+            />
+            {authMode === 'signup' && (
+              <div className="relative">
+                <input
+                  type="tel"
+                  maxLength={18}
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  placeholder="Phone (e.g. +234 803 123 4567)"
+                  className="w-full rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-4 py-3 pr-24 text-sm font-mono"
+                />
+                <div className="absolute right-3 top-1/2 -translate-y-1/2">
+                  <NetworkPill network={detectedAuthNet} />
+                </div>
+              </div>
+            )}
+            {authMode !== 'forgot' && (
+              <div>
+                <input
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Password"
+                  className="w-full rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-4 py-3 text-sm"
+                />
+                {authMode === 'login' && (
+                  <div className="flex justify-end mt-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setAuthMode('forgot')}
+                      className="text-xs text-brand font-semibold hover:underline"
+                    >
+                      Reset password?
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+            {authMode === 'signup' && (
+              <div>
+                <input
+                  type="password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Confirm Password"
+                  className={`w-full rounded-xl border bg-transparent px-4 py-3 text-sm ${
+                    confirmPassword && confirmPassword !== password
+                      ? 'border-red-500'
+                      : 'border-slate-300 dark:border-navy-outline'
+                  }`}
+                />
+                {confirmPassword && confirmPassword !== password && (
+                  <p className="text-xs text-red-500 mt-1">Passwords do not match.</p>
+                )}
+              </div>
+            )}
+            <button
+              type="submit"
+              disabled={authLoading}
+              className="w-full rounded-xl bg-brand hover:bg-brand-dark disabled:opacity-50 text-white py-3 text-sm font-semibold transition"
+            >
+              {authLoading
+                ? 'Please wait...'
+                : authMode === 'login'
+                ? 'Sign In'
+                : authMode === 'signup'
+                ? 'Create Account'
+                : 'Send Reset Code'}
+            </button>
+          </form>
+          )}
+          <div className="flex justify-center items-center gap-1.5 text-xs pt-2">
+            {authMode === 'login' ? (
+              <>
+                <span className="text-slate-500 dark:text-slate-400">Don&apos;t have an account?</span>
+                <button
+                  type="button"
+                  onClick={() => setAuthMode('signup')}
+                  className="text-brand font-bold hover:underline"
+                >
+                  Create account
+                </button>
+              </>
+            ) : authMode === 'signup' ? (
+              <>
+                <span className="text-slate-500 dark:text-slate-400">Already have an account?</span>
+                <button
+                  type="button"
+                  onClick={() => setAuthMode('login')}
+                  className="text-brand font-bold hover:underline"
+                >
+                  Sign in
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setAuthMode('login')}
+                className="text-brand font-bold hover:underline"
+              >
+                Back to Sign In
+              </button>
+            )}
+          </div>
+          <p className="text-center text-[11px] text-slate-400 pt-1">{SUPPORT_INFO.footer}</p>
+          </div>
+        </div>
+        {toast && <ToastBanner message={toast} />}
+      </div>
+    );
+  }
+
+  if (stage === 'create_pin') {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-6">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (newPin.length !== 4 || newPin !== confirmPin) {
+              return showToast('Enter matching 4-digit PINs.');
+            }
+            setPinHash(newPin);
+            setStage('app');
+          }}
+          className="w-full max-w-sm rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-6 space-y-4 text-center"
+        >
+          <div className="flex justify-center"><DrDataLogo size={52} /></div>
+          <h2 className="text-xl font-bold">Create 4-Digit Transaction PIN</h2>
+          <p className="text-xs text-slate-500">Required to authorize airtime, data, and bill orders.</p>
+          <input
+            type="password"
+            maxLength={4}
+            value={newPin}
+            onChange={(e) => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+            placeholder="New PIN"
+            className="w-full text-center tracking-[0.4em] rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-4 py-3 font-mono"
+          />
+          <input
+            type="password"
+            maxLength={4}
+            value={confirmPin}
+            onChange={(e) => setConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+            placeholder="Confirm PIN"
+            className="w-full text-center tracking-[0.4em] rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-4 py-3 font-mono"
+          />
+          <button type="submit" className="w-full rounded-xl bg-brand text-white py-3 text-sm font-semibold">
+            Save PIN &amp; Enter Dashboard
+          </button>
+        </form>
+        {toast && <ToastBanner message={toast} />}
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen flex bg-[#F7F9FC] dark:bg-[#0A192F]">
+      {/* Desktop Sidebar */}
+      <aside className="hidden lg:flex flex-col w-64 shrink-0 border-r border-slate-200 dark:border-navy-outline bg-white dark:bg-navy-surface">
+        <div className="p-5 flex items-center gap-3 border-b border-slate-200 dark:border-navy-outline">
+          <DrDataLogo size={38} />
+          <div>
+            <div className="font-extrabold text-base leading-tight">Dr Data</div>
+            <div className="text-[11px] text-slate-500">VTU &amp; Bill Payments</div>
+          </div>
+        </div>
+        <nav className="flex-1 p-3 space-y-1">
+          {navItems.map((item) => (
+            <button
+              key={item.id}
+              onClick={() => setPage(item.id)}
+              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition ${
+                page === item.id
+                  ? 'bg-brand-light dark:bg-brand-dark/40 text-brand font-semibold'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-navy-card'
+              }`}
+            >
+              {item.icon}
+              {item.label}
+            </button>
+          ))}
+        </nav>
+        <div className="p-4 text-[11px] text-slate-400 border-t border-slate-200 dark:border-navy-outline">
+          {SUPPORT_INFO.footer}
+        </div>
+      </aside>
+
+      {/* Collapsible Mobile Drawer */}
+      {drawerOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div className="fixed inset-0 bg-slate-950/50" onClick={() => setDrawerOpen(false)} />
+          <div className="relative z-10 w-72 bg-white dark:bg-navy-surface h-full flex flex-col p-4">
+            <div className="flex items-center justify-between pb-4 border-b border-slate-200 dark:border-navy-outline">
+              <div className="flex items-center gap-2.5">
+                <DrDataLogo size={34} />
+                <span className="font-extrabold">Dr Data</span>
+              </div>
+              <button onClick={() => setDrawerOpen(false)} className="p-1.5 rounded-lg">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <nav className="flex-1 py-3 space-y-1">
+              {navItems.map((item) => (
+                <button
+                  key={item.id}
+                  onClick={() => {
+                    setPage(item.id);
+                    setDrawerOpen(false);
+                  }}
+                  className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium ${
+                    page === item.id
+                      ? 'bg-brand-light dark:bg-brand-dark/40 text-brand font-semibold'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {item.icon}
+                  {item.label}
+                </button>
+              ))}
+            </nav>
+            <div className="text-[11px] text-slate-400 pt-3 border-t border-slate-200 dark:border-navy-outline">
+              {SUPPORT_INFO.footer}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Main Column */}
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Sticky Top Bar */}
+        <header className="sticky top-0 z-30 h-16 border-b border-slate-200 dark:border-navy-outline bg-white/90 dark:bg-navy-surface/90 backdrop-blur px-4 sm:px-6 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => setDrawerOpen(true)}
+              className="lg:hidden p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-navy-card"
+              aria-label="Open menu"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <span className="font-bold text-sm sm:text-base capitalize">{page === 'home' ? 'Dashboard' : page}</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setDarkMode(!darkMode)}
+              className="p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-navy-card"
+              aria-label="Toggle theme"
+            >
+              {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+            <button
+              onClick={() => setLocked(true)}
+              className="p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-navy-card"
+              title="Lock App Now"
+            >
+              <Lock className="w-4 h-4" />
+            </button>
+            <button
+              onClick={() => showToast('All alerts are up to date')}
+              className="p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-navy-card"
+              aria-label="Notifications"
+            >
+              <Bell className="w-4 h-4" />
+            </button>
+          </div>
+        </header>
+
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-6xl w-full mx-auto space-y-6">
+          {page === 'home' && user && (
+            <>
+              <div className="grid lg:grid-cols-3 gap-5">
+                <div
+                  className="lg:col-span-2 relative overflow-hidden rounded-3xl text-white p-7 flex flex-col justify-between gap-6 shadow-xl bg-cover bg-center border border-white/15"
+                  style={{ backgroundImage: 'url(/wallet-hero-bg.jpg)' }}
+                >
+                  <div className="absolute inset-0 bg-gradient-to-b from-black/20 to-black/50 pointer-events-none" />
+                  <div className="relative flex items-start justify-between">
+                    <div>
+                      <span className="text-[11px] tracking-[0.14em] uppercase text-white/75 font-semibold">
+                        Total Balance
+                      </span>
+                      <div className="text-4xl font-extrabold font-mono font-tabular mt-1">
+                        {balanceHidden ? '₦ •••••••' : formatNaira(user.walletBalance)}
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => setBalanceHidden(!balanceHidden)}
+                      className="p-2.5 rounded-full bg-white/15 hover:bg-white/25 backdrop-blur"
+                    >
+                      {balanceHidden ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
+                    </button>
+                  </div>
+                  <div className="relative flex flex-wrap items-center justify-between gap-3">
+                    <span className="px-3 py-1 rounded-full bg-amber-400/20 border border-amber-300/40 text-amber-100 text-xs font-semibold">
+                      Cashback: {balanceHidden ? '••••' : formatNaira(user.cashbackBalance)}
+                    </span>
+                    <div className="flex gap-2">
+                      <button
+                        onClick={() => setPage('dynamic')}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-white text-[#1E3A8A] px-4 py-2 text-sm font-bold shadow-sm"
+                      >
+                        <Plus className="w-4 h-4" /> Fund Wallet
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="rounded-3xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-6 flex flex-col justify-between gap-3">
+                  <div className="text-xs font-semibold text-brand">Permanent Virtual Account</div>
+                  <div className="text-2xl font-extrabold font-mono">{user.permAccountNumber}</div>
+                  <div className="text-xs text-slate-500">
+                    {user.permBankName} • Dr Data / {user.fullName}
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      onClick={() => {
+                        navigator.clipboard?.writeText(user.permAccountNumber);
+                        showToast('Permanent account copied');
+                      }}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 dark:border-navy-outline py-2 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-navy-card"
+                    >
+                      <Copy className="w-3.5 h-3.5" /> Copy
+                    </button>
+                    <button
+                      onClick={async () => {
+                        const res = await gw<{ account_number?: string; bank_name?: string }>(
+                          EDGE_FUNCTIONS.createPermanentAccount,
+                          { method: 'POST', body: {} },
+                        );
+                        if (!res.ok) return showToast(res.error ?? 'Could not create permanent account.');
+                        const num = res.data?.account_number;
+                        const bank = res.data?.bank_name;
+                        if (num) {
+                          setUser({ ...user, permAccountNumber: num, permBankName: bank ?? user.permBankName });
+                        }
+                        showToast(num ? `Permanent account ready: ${num}` : 'Permanent account requested');
+                      }}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-brand text-white py-2 text-xs font-semibold hover:opacity-90"
+                    >
+                      <Building2 className="w-3.5 h-3.5" /> Generate
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                {[
+                  { label: 'Airtime', icon: <Smartphone className="w-5 h-5" />, action: () => setPage('airtime') },
+                  { label: 'Data Bundles', icon: <Wifi className="w-5 h-5" />, action: () => setPage('data') },
+                  { label: 'Electricity', icon: <Zap className="w-5 h-5" />, action: () => { setBillsTab('electricity'); setPage('bills'); } },
+                  { label: 'Cable TV', icon: <Tv className="w-5 h-5" />, action: () => { setBillsTab('cable'); setPage('bills'); } },
+                  { label: 'Education', icon: <GraduationCap className="w-5 h-5" />, action: () => { setBillsTab('education'); setPage('bills'); } },
+                  { label: 'Dynamic Acct', icon: <Building2 className="w-5 h-5" />, action: () => setPage('dynamic') },
+                  { label: 'Dev Forum', icon: <Code2 className="w-5 h-5" />, action: () => setPage('forum') },
+                  { label: 'History', icon: <Receipt className="w-5 h-5" />, action: () => setPage('history') },
+                ].map((q) => (
+                  <button
+                    key={q.label}
+                    onClick={q.action}
+                    className="rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline hover:border-brand p-4 flex flex-col items-center gap-2 transition"
+                  >
+                    <div className="w-10 h-10 rounded-full bg-brand-light dark:bg-brand-dark/40 text-brand flex items-center justify-center">
+                      {q.icon}
+                    </div>
+                    <span className="text-xs font-semibold">{q.label}</span>
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid lg:grid-cols-3 gap-6">
+                <div className="lg:col-span-2 rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-5 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="font-bold">Recent Transactions</h3>
+                    <button onClick={() => setPage('history')} className="text-xs font-semibold text-brand">
+                      View All
+                    </button>
+                  </div>
+                  {transactions.length === 0 ? (
+                    <p className="text-sm text-slate-500 py-8 text-center">
+                      No transactions yet. Try buying airtime, data, or paying a bill.
+                    </p>
+                  ) : (
+                    transactions.slice(0, 5).map((tx) => (
+                      <div
+                        key={tx.id}
+                        onClick={() => setActiveReceipt(tx)}
+                        className="cursor-pointer rounded-xl hover:bg-slate-50 dark:hover:bg-navy-card p-3 flex items-center gap-3"
+                      >
+                        <ProviderBadge code={tx.provider} size="sm" />
+                        <div className="flex-1 min-w-0">
+                          <div className="font-semibold text-sm truncate">{tx.title}</div>
+                          <div className="text-xs text-slate-500">{tx.recipient}</div>
+                        </div>
+                        <div className="font-bold text-sm font-tabular">
+                          {tx.serviceType === 'WALLET_FUNDING' ? '+' : '-'}
+                          {formatNaira(tx.amount)}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <CustomerSupportCard onToast={showToast} />
+              </div>
+            </>
+          )}
+
+          {page === 'airtime' && user && (
+            <AirtimeView defaultPhone={user.phone} verifyPin={verifyPin} onPurchase={executePurchase} />
+          )}
+          {page === 'data' && user && (
+            <DataView
+              defaultPhone={user.phone}
+              onRefresh={async () => {
+                const res = await gw('/rest/v1/vtu_prices', { query: { select: '*' } });
+                showToast(res.ok ? 'Live vtu_prices catalog refreshed' : res.error ?? 'Could not refresh catalog');
+              }}
+              verifyPin={verifyPin}
+              onPurchase={executePurchase}
+            />
+          )}
+          {page === 'bills' && (
+            <BillsView
+              initialTab={billsTab}
+              onRefresh={async () => {
+                const res = await gw('/rest/v1/vtu_prices', { query: { select: '*' } });
+                showToast(res.ok ? 'Provider pricing refreshed' : res.error ?? 'Could not refresh pricing');
+              }}
+              verifyPin={verifyPin}
+              onPurchase={executePurchase}
+            />
+          )}
+          {page === 'dynamic' && user && (
+            <DynamicAccountView
+              dynamicAccount={dynamicAccount}
+              onGenerate={async (amt) => {
+                const res = await gw<{ account_number?: string; bank_name?: string; account_name?: string; expires_at?: string }>(
+                  EDGE_FUNCTIONS.createDynamicAccount,
+                  { method: 'POST', body: { amount: amt } },
+                );
+                if (!res.ok) return showToast(res.error ?? 'Could not generate dynamic account.');
+                const num = res.data?.account_number ?? 'Pending';
+                setDynamicAccount({
+                  bank: res.data?.bank_name ?? 'Dynamic Account',
+                  number: num,
+                  name: res.data?.account_name ?? `Dr Data Checkout / ${user.fullName}`,
+                  expires: res.data?.expires_at ?? 'Expires in 30 mins',
+                });
+                showToast(`Generated account ${num} for ${formatNaira(amt)}`);
+              }}
+              onPreviewCredit={creditWallet}
+              onToast={showToast}
+            />
+          )}
+          {page === 'history' && (
+            <HistoryView
+              transactions={transactions}
+              onOpenReceipt={setActiveReceipt}
+              onDelete={(id) => setTransactions((prev) => prev.filter((t) => t.id !== id))}
+              onClearAll={() => setTransactions([])}
+            />
+          )}
+          {page === 'forum' && user && (
+            <DevForumView
+              apiKey={apiKey}
+              webhookUrl={webhookUrl}
+              dailyCalls={dailyCalls}
+              topics={topics}
+              onGenerateKey={async () => {
+                const res = await gw<{ api_key?: string }>(EDGE_FUNCTIONS.generateApiKey, {
+                  method: 'POST',
+                  body: {},
+                });
+                if (!res.ok) return showToast(res.error ?? 'Could not generate API key.');
+                const match = res.data?.api_key ?? res.rawText.match(/drd_[a-zA-Z0-9_]+/)?.[0] ?? '';
+                if (match) {
+                  setApiKey(match);
+                  showToast('Developer API key generated');
+                } else {
+                  showToast('API key request completed.');
+                }
+              }}
+              onSaveWebhook={(u) => {
+                setWebhookUrl(u);
+                showToast('Webhook URL saved');
+              }}
+              onToggleLike={(id) =>
+                setTopics((prev) =>
+                  prev.map((t) =>
+                    t.id === id
+                      ? { ...t, likedByMe: !t.likedByMe, likes: t.likes + (t.likedByMe ? -1 : 1) }
+                      : t
+                  )
+                )
+              }
+              onCreateTopic={(title, category, body) =>
+                setTopics((prev) => [
+                  {
+                    id: crypto.randomUUID(),
+                    title,
+                    category,
+                    author: user.fullName,
+                    body,
+                    likes: 1,
+                    likedByMe: true,
+                    createdAt: 'Just now',
+                    replies: [],
+                  },
+                  ...prev,
+                ])
+              }
+              onAddReply={(topicId, body) =>
+                setTopics((prev) =>
+                  prev.map((t) =>
+                    t.id === topicId
+                      ? {
+                          ...t,
+                          replies: [
+                            ...t.replies,
+                            { id: crypto.randomUUID(), author: user.fullName, body, createdAt: 'Just now' },
+                          ],
+                        }
+                      : t
+                  )
+                )
+              }
+              onToast={showToast}
+            />
+          )}
+          {page === 'security' && user && (
+            <SecurityView
+              user={user}
+              darkMode={darkMode}
+              onToggleDark={() => setDarkMode(!darkMode)}
+              onLockNow={() => setLocked(true)}
+              onChangePin={(oldP, newP) => {
+                if (oldP !== pinHash || newP.length !== 4) {
+                  return showToast('Current PIN incorrect or new PIN invalid.');
+                }
+                setPinHash(newP);
+                showToast('Transaction PIN updated');
+              }}
+              onUpdateAvatarUrl={(url) => {
+                if (!url.startsWith('https://')) return showToast('URL must start with https://');
+                setUser({ ...user, avatarUrl: url });
+                showToast('Profile picture updated');
+              }}
+              onEmailUpdated={(confirmedEmail) => {
+                setUser({ ...user, email: confirmedEmail });
+              }}
+              onDeleteAccount={async () => {
+                const res = await gw(EDGE_FUNCTIONS.deleteUserAccount, { method: 'POST', body: {} });
+                if (!res.ok) return showToast(res.error ?? 'Could not delete account.');
+                clearSessionTokens();
+                setRecoveryAccessToken(null);
+                setRecoveryRefreshToken(null);
+                setUser(null);
+                setAuthMode('login');
+                setStage('auth');
+                showToast('Account deleted successfully.');
+              }}
+              onLogout={async () => {
+                await gw('/auth/v1/logout', { method: 'POST', skipRefresh: true });
+                clearSessionTokens();
+                setRecoveryAccessToken(null);
+                setRecoveryRefreshToken(null);
+                setUser(null);
+                setAuthMode('login');
+                setStage('auth');
+              }}
+              onToast={showToast}
+            />
+          )}
+        </main>
+
+        <footer className="border-t border-slate-200 dark:border-navy-outline px-6 py-4 text-center text-xs text-slate-400">
+          {SUPPORT_INFO.footer}
+        </footer>
+      </div>
+
+      {/* App Lock Overlay */}
+      {locked && (
+        <div className="fixed inset-0 z-50 bg-[#F7F9FC]/95 dark:bg-[#0A192F]/95 backdrop-blur flex items-center justify-center p-6">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (lockPin === pinHash) {
+                setLocked(false);
+                setLockPin('');
+              } else {
+                showToast('Incorrect PIN');
+                setLockPin('');
+              }
+            }}
+            className="w-full max-w-sm rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-6 space-y-4 text-center shadow-2xl"
+          >
+            <div className="flex justify-center"><DrDataLogo size={52} /></div>
+            <h2 className="font-bold text-xl">Dr Data Locked</h2>
+            <p className="text-xs text-slate-500">Enter your 4-digit PIN to resume</p>
+            <input
+              type="password"
+              maxLength={4}
+              autoFocus
+              value={lockPin}
+              onChange={(e) => setLockPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+              placeholder="••••"
+              className="w-full text-center tracking-[0.5em] text-xl font-mono rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-4 py-3"
+            />
+            <button type="submit" className="w-full rounded-xl bg-brand text-white py-3 text-sm font-semibold">
+              Unlock
+            </button>
+          </form>
+        </div>
+      )}
+
+      {activeReceipt && (
+        <ReceiptModal tx={activeReceipt} onClose={() => setActiveReceipt(null)} onToast={showToast} />
+      )}
+      {toast && <ToastBanner message={toast} />}
+    </div>
+  );
+}
+
+const ToastBanner: React.FC<{ message: string }> = ({ message }) => (
+  <div className="fixed bottom-5 right-5 z-50 rounded-xl bg-slate-900 dark:bg-brand text-white px-4 py-2.5 text-xs font-semibold shadow-xl">
+    {message}
+  </div>
+);
+
+export default App;

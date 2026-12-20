@@ -1,0 +1,711 @@
+package com.example.data.remote
+
+import android.util.Log
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+@Serializable
+data class RemoteVtuPrice(
+    val id: String = "",
+    val network: String = "",
+    val category: String = "SME",
+    @SerialName("size_label") val sizeLabel: String = "",
+    val validity: String = "30 days",
+    val price: Double = 0.0,
+    @SerialName("api_code") val apiCode: String = "",
+    @SerialName("service_type") val serviceType: String = "DATA"
+)
+
+@Serializable
+data class RemoteTransaction(
+    val id: String = "",
+    @SerialName("user_id") val userId: String = "",
+    val reference: String = "",
+    @SerialName("service_type") val serviceType: String = "",
+    val provider: String = "",
+    val recipient: String = "",
+    val amount: Double = 0.0,
+    @SerialName("discount_or_cashback") val discountOrCashback: Double = 0.0,
+    val status: String = "SUCCESS",
+    @SerialName("token_or_details") val tokenOrDetails: String? = null,
+    @SerialName("customer_name") val customerName: String? = null,
+    val title: String = "",
+    @SerialName("created_at") val createdAt: String = ""
+)
+
+@Serializable
+data class RemoteProfile(
+    val id: String = "",
+    val email: String = "",
+    @SerialName("full_name") val fullName: String? = null,
+    val phone: String? = null,
+    @SerialName("avatar_url") val avatarUrl: String? = null,
+    val nin: String? = null,
+    @SerialName("nin_verified") val ninVerified: Boolean = false,
+    @SerialName("wallet_balance") val walletBalance: Double = 0.0,
+    @SerialName("cashback_balance") val cashbackBalance: Double = 0.0
+)
+
+@Serializable
+data class RemoteVirtualAccount(
+    @SerialName("user_id") val userId: String = "",
+    @SerialName("bank_name") val bankName: String = "",
+    @SerialName("account_number") val accountNumber: String = "",
+    @SerialName("account_name") val accountName: String = "",
+    @SerialName("account_type") val accountType: String = "permanent",
+    @SerialName("expires_at") val expiresAt: String? = null
+)
+
+data class GatewayResponse(
+    val code: Int,
+    val body: String
+) {
+    val isSuccessful: Boolean get() = code in 200..299
+}
+
+data class AuthUserPayload(
+    val id: String,
+    val email: String,
+    val fullName: String,
+    val phone: String,
+    val newEmailPending: String? = null,
+    val emailChangeMessage: String? = null
+)
+
+data class AuthSessionPayload(
+    val accessToken: String?,
+    val refreshToken: String?,
+    val user: AuthUserPayload?
+)
+
+class GatewayException(
+    val statusCode: Int,
+    override val message: String
+) : IOException(message)
+
+interface TokenStore {
+    fun getAccessToken(): String?
+    fun getRefreshToken(): String?
+    fun saveTokens(accessToken: String, refreshToken: String?)
+    fun clearTokens()
+}
+
+object EdgeFunctions {
+    private const val BASE = "https://ogqvphevsfqquevqzvga.supabase.co/functions/v1"
+
+    // Gateway target paths (passed in x-target-path header to swift-processor)
+    const val CREATE_DYNAMIC_ACCOUNT = "/functions/v1/Create-Dynamic-Account"
+    const val CREATE_PERMANENT_ACCOUNT = "/functions/v1/Create-Permanent-Account"
+    const val DELETE_USER_ACCOUNT = "/functions/v1/delete-user-account"
+    const val FLUTTERWAVE_WEBHOOK = "/functions/v1/Flutterwave--webhook"
+    const val GENERATE_API_KEY = "/functions/v1/Generate-api-key"
+    const val GSUBZ_VTU_SERVICES = "/functions/v1/Gsubz-VTU-Services"
+
+    // Full endpoint URLs (Flutterwave--webhook is configured server-to-server in Flutterwave)
+    const val CREATE_DYNAMIC_ACCOUNT_URL = "$BASE/Create-Dynamic-Account"
+    const val CREATE_PERMANENT_ACCOUNT_URL = "$BASE/Create-Permanent-Account"
+    const val DELETE_USER_ACCOUNT_URL = "$BASE/delete-user-account"
+    const val FLUTTERWAVE_WEBHOOK_URL = "$BASE/Flutterwave--webhook"
+    const val GENERATE_API_KEY_URL = "$BASE/Generate-api-key"
+    const val GSUBZ_VTU_SERVICES_URL = "$BASE/Gsubz-VTU-Services"
+}
+
+/**
+ * Single gateway client for all Dr Data backend requests.
+ * Routes every request exclusively through the Edge Function gateway (`x-target-path`),
+ * sends NO `apikey` header, and attaches `Authorization: Bearer` only when authenticated.
+ */
+object SupabaseService {
+    private const val TAG = "GatewayClient"
+    const val GATEWAY_URL = "https://ogqvphevsfqquevqzvga.supabase.co/functions/v1/swift-processor"
+    private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val refreshMutex = Mutex()
+
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
+        .writeTimeout(35, TimeUnit.SECONDS)
+        .build()
+
+    @Volatile
+    private var tokenStore: TokenStore? = null
+
+    fun attachTokenStore(store: TokenStore) {
+        tokenStore = store
+    }
+
+    val isLiveConfigured: Boolean = true
+
+    /**
+     * Core gateway helper matching `gw(path, { method, body, query })`.
+     */
+    suspend fun gw(
+        path: String,
+        method: String = "GET",
+        body: JsonElement? = null,
+        query: Map<String, String> = emptyMap(),
+        prefer: String? = null,
+        bearerTokenOverride: String? = null,
+        rawBytes: ByteArray? = null,
+        contentType: String? = null,
+        allowRefresh: Boolean = true,
+        isRetry: Boolean = false
+    ): GatewayResponse = withContext(Dispatchers.IO) {
+        val normalizedPath = if (path.startsWith("/")) path else "/$path"
+        val urlBuilder = GATEWAY_URL.toHttpUrl().newBuilder()
+        query.forEach { (k, v) ->
+            urlBuilder.addQueryParameter(k, v)
+        }
+        val targetUrl = urlBuilder.build()
+
+        val requestBuilder = Request.Builder()
+            .url(targetUrl)
+            .header("x-target-path", normalizedPath)
+
+        // Attach Authorization only when logged in or when an explicit override token is provided.
+        // Never send an apikey header.
+        val token = bearerTokenOverride ?: tokenStore?.getAccessToken()?.takeIf { it.isNotBlank() }
+        if (!token.isNullOrBlank()) {
+            requestBuilder.header("Authorization", "Bearer $token")
+        }
+
+        if (!prefer.isNullOrBlank()) {
+            requestBuilder.header("Prefer", prefer)
+        }
+
+        val upperMethod = method.uppercase()
+        val requestBody = when {
+            rawBytes != null -> rawBytes.toRequestBody((contentType ?: "application/octet-stream").toMediaType())
+            body != null -> body.toString().toRequestBody(JSON_MEDIA_TYPE)
+            upperMethod == "POST" || upperMethod == "PUT" || upperMethod == "PATCH" -> {
+                "{}".toRequestBody(JSON_MEDIA_TYPE)
+            }
+            else -> null
+        }
+
+        if (rawBytes == null && body != null) {
+            requestBuilder.header("Content-Type", "application/json")
+        } else if (rawBytes != null && !contentType.isNullOrBlank()) {
+            requestBuilder.header("Content-Type", contentType)
+        }
+
+        requestBuilder.method(upperMethod, requestBody)
+
+        val response = httpClient.newCall(requestBuilder.build()).execute().use { resp ->
+            GatewayResponse(resp.code, resp.body?.string().orEmpty())
+        }
+
+        val isAuthTokenCall = normalizedPath.startsWith("/auth/v1/token")
+        if (
+            response.code == 401 &&
+            allowRefresh &&
+            !isRetry &&
+            bearerTokenOverride == null &&
+            !isAuthTokenCall &&
+            !tokenStore?.getRefreshToken().isNullOrBlank()
+        ) {
+            val refreshed = refreshSessionInternal()
+            if (refreshed) {
+                return@withContext gw(
+                    path = normalizedPath,
+                    method = upperMethod,
+                    body = body,
+                    query = query,
+                    prefer = prefer,
+                    bearerTokenOverride = null,
+                    rawBytes = rawBytes,
+                    contentType = contentType,
+                    allowRefresh = false,
+                    isRetry = true
+                )
+            }
+        }
+
+        response
+    }
+
+    private suspend fun refreshSessionInternal(): Boolean = refreshMutex.withLock {
+        val store = tokenStore ?: return false
+        val currentRefresh = store.getRefreshToken()?.takeIf { it.isNotBlank() } ?: return false
+        return try {
+            val resp = gw(
+                path = "/auth/v1/token",
+                method = "POST",
+                query = mapOf("grant_type" to "refresh_token"),
+                body = buildJsonObject { put("refresh_token", currentRefresh) },
+                allowRefresh = false,
+                isRetry = true
+            )
+            if (!resp.isSuccessful) {
+                false
+            } else {
+                val obj = parseJsonObject(resp.body) ?: return false
+                val newAccess = obj["access_token"]?.jsonPrimitive?.contentOrNull
+                val newRefresh = obj["refresh_token"]?.jsonPrimitive?.contentOrNull ?: currentRefresh
+                if (!newAccess.isNullOrBlank()) {
+                    store.saveTokens(newAccess, newRefresh)
+                    true
+                } else {
+                    false
+                }
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Session refresh failed")
+            false
+        }
+    }
+
+    // ---- Auth helpers ----
+
+    suspend fun signUp(
+        fullName: String,
+        phone: String,
+        email: String,
+        password: String
+    ): Result<AuthSessionPayload> = runCatching {
+        val payload = buildJsonObject {
+            put("email", email.trim())
+            put("password", password)
+            put(
+                "data",
+                buildJsonObject {
+                    put("fullname", fullName.trim())
+                    put("full_name", fullName.trim())
+                    put("phone", phone.trim())
+                }
+            )
+        }
+        val resp = gw(
+            path = "/auth/v1/signup",
+            method = "POST",
+            body = payload,
+            bearerTokenOverride = "",
+            allowRefresh = false
+        )
+        if (!resp.isSuccessful) {
+            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Sign up failed. Please try again."))
+        }
+        parseAuthSession(resp.body)
+    }
+
+    suspend fun signIn(email: String, password: String): Result<AuthSessionPayload> = runCatching {
+        val resp = gw(
+            path = "/auth/v1/token",
+            method = "POST",
+            query = mapOf("grant_type" to "password"),
+            body = buildJsonObject {
+                put("email", email.trim())
+                put("password", password)
+            },
+            bearerTokenOverride = "",
+            allowRefresh = false
+        )
+        if (!resp.isSuccessful) {
+            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Invalid email or password."))
+        }
+        val parsed = parseAuthSession(resp.body)
+        if (parsed.accessToken.isNullOrBlank()) {
+            throw GatewayException(resp.code, "Sign-in did not return a session token.")
+        }
+        parsed
+    }
+
+    suspend fun getCurrentUser(bearerTokenOverride: String? = null): Result<AuthUserPayload> = runCatching {
+        val resp = gw(
+            path = "/auth/v1/user",
+            method = "GET",
+            bearerTokenOverride = bearerTokenOverride,
+            allowRefresh = bearerTokenOverride == null
+        )
+        if (!resp.isSuccessful) {
+            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Unable to load your account."))
+        }
+        parseAuthUser(parseJsonObject(resp.body) ?: error("Invalid user response."))
+    }
+
+    suspend fun requestPasswordResetOtp(email: String): Result<Unit> = runCatching {
+        // Never leak whether the email exists — caller always shows neutral confirmation message.
+        gw(
+            path = "/auth/v1/recover",
+            method = "POST",
+            body = buildJsonObject { put("email", email.trim()) },
+            bearerTokenOverride = "",
+            allowRefresh = false
+        )
+        Unit
+    }
+
+    suspend fun verifyOtp(type: String, email: String, token: String): Result<AuthSessionPayload> = runCatching {
+        val cleanToken = token.filter(Char::isDigit)
+        val resp = gw(
+            path = "/auth/v1/verify",
+            method = "POST",
+            body = buildJsonObject {
+                put("type", type)
+                put("email", email.trim())
+                put("token", cleanToken)
+            },
+            bearerTokenOverride = "",
+            allowRefresh = false
+        )
+        if (!resp.isSuccessful) {
+            throw GatewayException(
+                resp.code,
+                friendlyOtpError(resp.body, resp.code)
+            )
+        }
+        parseAuthSession(resp.body)
+    }
+
+    suspend fun resendOtp(type: String, email: String): Result<Unit> = runCatching {
+        val resp = gw(
+            path = "/auth/v1/resend",
+            method = "POST",
+            body = buildJsonObject {
+                put("type", type)
+                put("email", email.trim())
+            },
+            bearerTokenOverride = "",
+            allowRefresh = false
+        )
+        if (!resp.isSuccessful) {
+            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Could not resend code. Please wait and try again."))
+        }
+    }
+
+    suspend fun updatePassword(
+        newPassword: String,
+        bearerTokenOverride: String? = null
+    ): Result<AuthUserPayload?> = runCatching {
+        val resp = gw(
+            path = "/auth/v1/user",
+            method = "PUT",
+            body = buildJsonObject { put("password", newPassword) },
+            bearerTokenOverride = bearerTokenOverride,
+            allowRefresh = bearerTokenOverride == null
+        )
+        if (!resp.isSuccessful) {
+            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Could not update password."))
+        }
+        parseJsonObject(resp.body)?.let { parseAuthUser(it) }
+    }
+
+    suspend fun requestEmailChange(newEmail: String): Result<AuthUserPayload?> = runCatching {
+        val resp = gw(
+            path = "/auth/v1/user",
+            method = "PUT",
+            body = buildJsonObject { put("email", newEmail.trim()) }
+        )
+        if (!resp.isSuccessful) {
+            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Could not start email change."))
+        }
+        parseJsonObject(resp.body)?.let { parseAuthUser(it) }
+    }
+
+    suspend fun signOut(): Result<Unit> = runCatching {
+        val token = tokenStore?.getAccessToken()
+        if (!token.isNullOrBlank()) {
+            gw(path = "/auth/v1/logout", method = "POST", allowRefresh = false)
+        }
+        Unit
+    }
+
+    // ---- Database / RPC helpers ----
+
+    suspend fun fetchLiveVtuPrices(): Result<List<RemoteVtuPrice>> = runCatching {
+        val resp = gw(path = "/rest/v1/vtu_prices", method = "GET", query = mapOf("select" to "*"))
+        if (!resp.isSuccessful) {
+            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Failed to fetch live pricing."))
+        }
+        json.decodeFromString<List<RemoteVtuPrice>>(resp.body)
+    }
+
+    suspend fun fetchMyProfile(userId: String): Result<RemoteProfile?> = runCatching {
+        val resp = gw(
+            path = "/rest/v1/profiles",
+            method = "GET",
+            query = mapOf("select" to "*", "id" to "eq.$userId")
+        )
+        if (!resp.isSuccessful) {
+            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Failed to load profile."))
+        }
+        json.decodeFromString<List<RemoteProfile>>(resp.body).firstOrNull()
+    }
+
+    suspend fun fetchVirtualAccounts(userId: String): Result<List<RemoteVirtualAccount>> = runCatching {
+        val resp = gw(
+            path = "/rest/v1/virtual_accounts",
+            method = "GET",
+            query = mapOf("select" to "*", "user_id" to "eq.$userId")
+        )
+        if (!resp.isSuccessful) {
+            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Failed to load virtual accounts."))
+        }
+        json.decodeFromString<List<RemoteVirtualAccount>>(resp.body)
+    }
+
+    suspend fun fetchMyTransactions(): Result<List<RemoteTransaction>> = runCatching {
+        val resp = gw(path = "/rest/v1/rpc/get_my_transactions", method = "POST", body = buildJsonObject {})
+        if (!resp.isSuccessful) {
+            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Failed to load transactions."))
+        }
+        json.decodeFromString<List<RemoteTransaction>>(resp.body)
+    }
+
+    suspend fun hasTransactionPin(): Result<Boolean> = runCatching {
+        val resp = gw(path = "/rest/v1/rpc/has_transaction_pin", method = "POST", body = buildJsonObject {})
+        if (!resp.isSuccessful) {
+            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "PIN check failed."))
+        }
+        resp.body.trim().equals("true", ignoreCase = true)
+    }
+
+    suspend fun setTransactionPin(pin: String): Result<Unit> = runCatching {
+        val resp = gw(
+            path = "/rest/v1/rpc/set_transaction_pin",
+            method = "POST",
+            body = buildJsonObject { put("new_pin", pin) }
+        )
+        if (!resp.isSuccessful) {
+            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Could not save PIN."))
+        }
+    }
+
+    suspend fun verifyTransactionPin(pin: String): Result<Boolean> = runCatching {
+        val resp = gw(
+            path = "/rest/v1/rpc/verify_transaction_pin",
+            method = "POST",
+            body = buildJsonObject { put("pin", pin) }
+        )
+        if (!resp.isSuccessful) {
+            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "PIN verification failed."))
+        }
+        json.parseToJsonElement(resp.body).jsonPrimitive.booleanOrNull ?: false
+    }
+
+    suspend fun changeTransactionPin(oldPin: String, newPin: String): Result<Unit> = runCatching {
+        val resp = gw(
+            path = "/rest/v1/rpc/change_transaction_pin",
+            method = "POST",
+            body = buildJsonObject {
+                put("old_pin", oldPin)
+                put("new_pin", newPin)
+            }
+        )
+        if (!resp.isSuccessful) {
+            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Could not update PIN."))
+        }
+    }
+
+    // ---- Storage helpers ----
+
+    suspend fun uploadAvatarJpeg(userId: String, bytes: ByteArray): Result<String> = runCatching {
+        val objectPath = "$userId/avatar.jpg"
+        val uploadResp = gw(
+            path = "/storage/v1/object/avatars/$objectPath",
+            method = "POST",
+            prefer = "resolution=merge-duplicates",
+            rawBytes = bytes,
+            contentType = "image/jpeg"
+        )
+        if (!uploadResp.isSuccessful) {
+            throw GatewayException(uploadResp.code, friendlyError(uploadResp.body, uploadResp.code, "Avatar upload failed."))
+        }
+        // Derive public URL from gateway origin without exposing any key
+        val publicUrl = "https://ogqvphevsfqquevqzvga.supabase.co/storage/v1/object/public/avatars/$objectPath"
+        setAvatarUrl(publicUrl)
+        publicUrl
+    }
+
+    suspend fun setAvatarUrl(url: String): Result<Unit> = runCatching {
+        val resp = gw(
+            path = "/rest/v1/rpc/set_my_avatar",
+            method = "POST",
+            body = buildJsonObject { put("avatar_url", url) }
+        )
+        if (!resp.isSuccessful) {
+            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Could not save avatar URL."))
+        }
+    }
+
+    suspend fun removeAvatar(): Result<Unit> = runCatching {
+        val resp = gw(
+            path = "/rest/v1/rpc/remove_my_avatar",
+            method = "POST",
+            body = buildJsonObject {}
+        )
+        if (!resp.isSuccessful) {
+            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Could not remove avatar."))
+        }
+    }
+
+    suspend fun deleteUserAccount(): Result<Unit> = runCatching {
+        val resp = gw(
+            path = EdgeFunctions.DELETE_USER_ACCOUNT,
+            method = "POST",
+            body = buildJsonObject {}
+        )
+        if (!resp.isSuccessful) {
+            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Could not delete account."))
+        }
+    }
+
+    // ---- Edge Function helpers ----
+
+    suspend fun invokeVtuEdgeFunction(payload: JsonObject): Result<String> = runCatching {
+        val resp = gw(
+            path = EdgeFunctions.GSUBZ_VTU_SERVICES,
+            method = "POST",
+            body = payload
+        )
+        if (!resp.isSuccessful) {
+            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Order failed. Please try again."))
+        }
+        resp.body
+    }
+
+    suspend fun invokeCreatePermanentAccount(): Result<String> = runCatching {
+        val resp = gw(
+            path = EdgeFunctions.CREATE_PERMANENT_ACCOUNT,
+            method = "POST",
+            body = buildJsonObject {}
+        )
+        if (!resp.isSuccessful) {
+            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Could not create virtual account."))
+        }
+        resp.body
+    }
+
+    suspend fun invokeCreateDynamicAccount(amount: Double): Result<String> = runCatching {
+        val resp = gw(
+            path = EdgeFunctions.CREATE_DYNAMIC_ACCOUNT,
+            method = "POST",
+            body = buildJsonObject { put("amount", amount) }
+        )
+        if (!resp.isSuccessful) {
+            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Could not create dynamic account."))
+        }
+        resp.body
+    }
+
+    suspend fun invokeGenerateApiKey(): Result<String> = runCatching {
+        val resp = gw(
+            path = EdgeFunctions.GENERATE_API_KEY,
+            method = "POST",
+            body = buildJsonObject {}
+        )
+        if (!resp.isSuccessful) {
+            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Could not generate API key."))
+        }
+        resp.body
+    }
+
+    // ---- JSON parsers ----
+
+    private fun parseJsonObject(raw: String): JsonObject? {
+        if (raw.isBlank()) return null
+        return try {
+            val el = json.parseToJsonElement(raw)
+            if (el is JsonObject) el else if (el is JsonArray) el.firstOrNull()?.jsonObject else null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun parseAuthSession(raw: String): AuthSessionPayload {
+        val obj = parseJsonObject(raw) ?: return AuthSessionPayload(null, null, null)
+        val access = obj["access_token"]?.jsonPrimitive?.contentOrNull
+        val refresh = obj["refresh_token"]?.jsonPrimitive?.contentOrNull
+        val userObj = (obj["user"] as? JsonObject)
+            ?: if (obj.containsKey("id") && obj.containsKey("email")) obj else null
+        return AuthSessionPayload(
+            accessToken = access,
+            refreshToken = refresh,
+            user = userObj?.let { parseAuthUser(it, obj) }
+        )
+    }
+
+    private fun parseAuthUser(obj: JsonObject, rootObj: JsonObject? = null): AuthUserPayload {
+        val meta = obj["user_metadata"] as? JsonObject
+        val fullName = meta?.get("full_name")?.jsonPrimitive?.contentOrNull
+            ?: meta?.get("fullname")?.jsonPrimitive?.contentOrNull
+            ?: ""
+        val phone = meta?.get("phone")?.jsonPrimitive?.contentOrNull.orEmpty()
+        val msg = rootObj?.get("msg")?.jsonPrimitive?.contentOrNull
+            ?: obj["msg"]?.jsonPrimitive?.contentOrNull
+            ?: rootObj?.get("message")?.jsonPrimitive?.contentOrNull
+            ?: obj["message"]?.jsonPrimitive?.contentOrNull
+        return AuthUserPayload(
+            id = obj["id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            email = obj["email"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            fullName = fullName,
+            phone = phone,
+            newEmailPending = obj["new_email"]?.jsonPrimitive?.contentOrNull,
+            emailChangeMessage = msg
+        )
+    }
+
+    private fun friendlyOtpError(rawBody: String, statusCode: Int): String {
+        val msg = extractErrorMessage(rawBody)
+        val lower = msg.orEmpty().lowercase()
+        return when {
+            lower.contains("expired") || lower.contains("otp_expired") ->
+                "That code has expired. Tap Resend code to get a new one."
+            lower.contains("invalid") || lower.contains("token") || statusCode in listOf(400, 401, 403, 422) ->
+                "That code is incorrect or expired. Please check it and try again."
+            statusCode == 429 || lower.contains("rate") ->
+                "Too many attempts. Please wait a moment and try again."
+            !msg.isNullOrBlank() -> msg
+            else -> "Could not verify that code. Please try again."
+        }
+    }
+
+    private fun friendlyError(rawBody: String, statusCode: Int, fallback: String): String {
+        val msg = extractErrorMessage(rawBody)
+        if (!msg.isNullOrBlank()) return msg
+        return when (statusCode) {
+            401 -> "Your session has expired. Please sign in again."
+            403 -> "You don't have permission to perform this action."
+            429 -> "Too many requests. Please wait a moment and try again."
+            in 500..599 -> "Server is temporarily unavailable. Please try again shortly."
+            else -> fallback
+        }
+    }
+
+    private fun extractErrorMessage(rawBody: String): String? {
+        if (rawBody.isBlank()) return null
+        val obj = parseJsonObject(rawBody) ?: return null
+        val keys = listOf("error_description", "msg", "message", "error")
+        for (k in keys) {
+            val v = obj[k]
+            if (v is JsonPrimitive && v.isString && v.content.isNotBlank()) {
+                return v.content
+            }
+        }
+        return null
+    }
+}

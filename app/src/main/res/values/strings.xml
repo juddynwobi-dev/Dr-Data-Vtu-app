@@ -1,0 +1,24 @@
+<resources>
+    <string name="app_name">Dr Data</string>
+    <string name="app_tagline">Fast, secure VTU &amp; bill payments</string>
+    <string name="app_footer_version">Dr Data • Version 1.0.0</string>
+    <string name="support_email">support@drdata.ng</string>
+    <string name="support_email_subject">Dr Data App Support Request</string>
+    <string name="support_phone_display">07025070367</string>
+    <string name="support_phone_intl">+2347025070367</string>
+    <string name="notif_channel_id">dr_data_transactions</string>
+    <string name="notif_channel_name">Transactions &amp; Alerts</string>
+    <string name="notif_channel_desc">Instant alerts for airtime, data, bills, and wallet funding.</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_forum">Dev Forum</string>
+    <string name="nav_history">History</string>
+    <string name="nav_security">Security</string>
+    <string name="cd_app_logo">Dr Data Logo</string>
+    <string name="cd_toggle_balance">Toggle wallet balance visibility</string>
+    <string name="cd_copy">Copy to clipboard</string>
+    <string name="cd_share">Share receipt</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_refresh_prices">Refresh live prices</string>
+    <string name="cd_update_avatar">Update profile picture</string>
+    <string name="cd_delete_tx">Delete transaction</string>
+</resources>

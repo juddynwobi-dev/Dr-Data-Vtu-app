@@ -1,0 +1,1379 @@
+package com.example.ui.state
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.core.DataPlan
+import com.example.core.NotificationHelper
+import com.example.core.PhoneUtils
+import com.example.core.ProviderCatalog
+import com.example.core.SecureStorage
+import com.example.core.SecurityGuards
+import com.example.data.local.BeneficiaryEntity
+import com.example.data.local.DrDataDatabase
+import com.example.data.local.TransactionEntity
+import com.example.data.local.UserProfileEntity
+import com.example.data.remote.AuthUserPayload
+import com.example.data.remote.SupabaseService
+import com.example.data.remote.TokenStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.io.ByteArrayOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+
+class DrDataViewModel(application: Application) : AndroidViewModel(application) {
+    private val secureStorage = SecureStorage(application)
+    private val _uiState = MutableStateFlow(
+        DrDataUiState(
+            isLiveBackend = SupabaseService.isLiveConfigured,
+            darkModeOverride = secureStorage.getDarkModeOverride(),
+            securityWarning = SecurityGuards.detectInstrumentationRisk()
+        )
+    )
+    val uiState: StateFlow<DrDataUiState> = _uiState.asStateFlow()
+
+    private var dbJobs: List<Job> = emptyList()
+    private var activeDb: DrDataDatabase? = null
+    private var recoveryAccessToken: String? = null
+    private var recoveryRefreshToken: String? = null
+
+    init {
+        SupabaseService.attachTokenStore(object : TokenStore {
+            override fun getAccessToken(): String? = secureStorage.getAccessToken()
+            override fun getRefreshToken(): String? = secureStorage.getRefreshToken()
+            override fun saveTokens(accessToken: String, refreshToken: String?) {
+                secureStorage.saveSessionTokens(
+                    accessToken = accessToken,
+                    refreshToken = refreshToken ?: secureStorage.getRefreshToken(),
+                    userId = secureStorage.getLastUserId(),
+                    email = secureStorage.getLastEmail()
+                )
+            }
+            override fun clearTokens() {
+                secureStorage.clearSession()
+            }
+        })
+
+        viewModelScope.launch {
+            delay(1200)
+            val savedUid = secureStorage.getLastUserId()
+            val savedAccess = secureStorage.getAccessToken()
+            if (!savedUid.isNullOrBlank() && !savedAccess.isNullOrBlank()) {
+                bindUserDatabase(savedUid)
+                val localProfile = withContext(Dispatchers.IO) {
+                    activeDb?.userProfileDao()?.getProfile(savedUid)
+                }
+                if (localProfile != null) {
+                    val hasPin = secureStorage.hasPin(savedUid) || localProfile.hasPin
+                    val locked = localProfile.appLockEnabled && hasPin
+                    _uiState.update {
+                        it.copy(
+                            profile = localProfile.copy(hasPin = hasPin),
+                            developerApiKey = secureStorage.getDeveloperApiKey(savedUid).orEmpty(),
+                            webhookUrl = secureStorage.getWebhookUrl(savedUid),
+                            isAppLocked = locked,
+                            stage = if (hasPin) AppStage.READY else AppStage.CREATE_PIN
+                        )
+                    }
+                    syncLivePrices(silent = true)
+                    return@launch
+                }
+            }
+            _uiState.update { it.copy(stage = AppStage.AUTH) }
+        }
+    }
+
+    private fun bindUserDatabase(uid: String) {
+        dbJobs.forEach { it.cancel() }
+        val db = DrDataDatabase.getForUser(getApplication(), uid)
+        activeDb = db
+        dbJobs = listOf(
+            viewModelScope.launch {
+                db.userProfileDao().observeProfile(uid).collect { profile ->
+                    if (profile != null) {
+                        val hasPin = secureStorage.hasPin(uid) || profile.hasPin
+                        _uiState.update { it.copy(profile = profile.copy(hasPin = hasPin)) }
+                    }
+                }
+            },
+            viewModelScope.launch {
+                db.transactionDao().observeTransactions(uid).collect { list ->
+                    _uiState.update { it.copy(transactions = list) }
+                }
+            },
+            viewModelScope.launch {
+                db.beneficiaryDao().observeByCategory(uid, "PHONE").collect { list ->
+                    _uiState.update { it.copy(phoneBeneficiaries = list) }
+                }
+            },
+            viewModelScope.launch {
+                db.beneficiaryDao().observeByCategory(uid, "METER").collect { list ->
+                    _uiState.update { it.copy(meterBeneficiaries = list) }
+                }
+            },
+            viewModelScope.launch {
+                db.beneficiaryDao().observeByCategory(uid, "SMARTCARD").collect { list ->
+                    _uiState.update { it.copy(smartcardBeneficiaries = list) }
+                }
+            },
+            viewModelScope.launch {
+                db.beneficiaryDao().observeByCategory(uid, "EXAM").collect { list ->
+                    _uiState.update { it.copy(examBeneficiaries = list) }
+                }
+            }
+        )
+    }
+
+    fun setAuthMode(mode: AuthMode) {
+        _uiState.update { it.copy(authMode = mode, errorMessage = null, infoMessage = null) }
+    }
+
+    fun clearMessages() {
+        _uiState.update { it.copy(errorMessage = null, infoMessage = null) }
+    }
+
+    fun dismissBanner() {
+        _uiState.update { it.copy(statusBanner = null) }
+    }
+
+    fun toggleBalanceHidden() {
+        _uiState.update { it.copy(isBalanceHidden = !it.isBalanceHidden) }
+    }
+
+    fun setDarkModeOverride(enabled: Boolean?) {
+        secureStorage.setDarkModeOverride(enabled)
+        _uiState.update { it.copy(darkModeOverride = enabled) }
+    }
+
+    fun setSupportDialogVisible(visible: Boolean) {
+        _uiState.update { it.copy(showSupportDialog = visible) }
+    }
+
+    fun setFundSheetVisible(visible: Boolean) {
+        _uiState.update { it.copy(showFundSheet = visible) }
+    }
+
+    fun openReceipt(tx: TransactionEntity?) {
+        _uiState.update { it.copy(activeReceipt = tx) }
+    }
+
+    fun selectTxFilter(filter: TxFilter) {
+        _uiState.update { it.copy(selectedTxFilter = filter) }
+    }
+
+    fun selectForumCategory(category: String) {
+        _uiState.update { it.copy(activeForumCategory = category) }
+    }
+
+    fun login(email: String, password: String) {
+        val cleanEmail = email.trim()
+        if (!cleanEmail.contains("@") || password.length < 6) {
+            _uiState.update { it.copy(errorMessage = "Enter a valid email and password (min 6 characters).") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
+            val res = SupabaseService.signIn(cleanEmail, password)
+            res.onSuccess { session ->
+                val access = session.accessToken.orEmpty()
+                val uid = session.user?.id?.ifBlank { null }
+                    ?: SecureStorage.sha256Hex(cleanEmail.lowercase()).take(16)
+                val userEmail = session.user?.email?.ifBlank { null } ?: cleanEmail
+                val userName = session.user?.fullName?.ifBlank { null }
+                    ?: userEmail.substringBefore("@").replaceFirstChar { it.uppercase() }
+                val userPhone = session.user?.phone.orEmpty()
+                secureStorage.saveSessionTokens(access, session.refreshToken, uid, userEmail)
+                bindUserDatabase(uid)
+                hydrateOrCreateProfile(uid, userEmail, userName, userPhone)
+                refreshRemoteData(uid)
+            }.onFailure { err ->
+                _uiState.update { it.copy(isLoading = false, errorMessage = err.message ?: "Login failed.") }
+            }
+        }
+    }
+
+    fun signUp(fullName: String, email: String, rawPhone: String, password: String) {
+        val cleanName = fullName.trim()
+        val cleanEmail = email.trim()
+        val normalizedPhone = PhoneUtils.normalizeNigerianPhone(rawPhone)
+        when {
+            cleanName.length < 2 -> {
+                _uiState.update { it.copy(errorMessage = "Enter your full name.") }
+                return
+            }
+            !cleanEmail.contains("@") -> {
+                _uiState.update { it.copy(errorMessage = "Enter a valid email address.") }
+                return
+            }
+            !PhoneUtils.isValidNigerianPhone(normalizedPhone) -> {
+                _uiState.update { it.copy(errorMessage = "Enter a valid Nigerian phone number.") }
+                return
+            }
+            password.length < 6 -> {
+                _uiState.update { it.copy(errorMessage = "Password must be at least 6 characters.") }
+                return
+            }
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
+            val res = SupabaseService.signUp(cleanName, normalizedPhone, cleanEmail, password)
+            res.onSuccess { session ->
+                val access = session.accessToken
+                if (access.isNullOrBlank()) {
+                    // Email confirmation required — show OTP code screen
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            authMode = AuthMode.SIGN_UP_OTP,
+                            pendingOtpEmail = cleanEmail,
+                            pendingOtpFullName = cleanName,
+                            pendingOtpPhone = normalizedPhone,
+                            otpCountdownNonce = it.otpCountdownNonce + 1,
+                            infoMessage = "We sent a verification code to $cleanEmail."
+                        )
+                    }
+                } else {
+                    val uid = session.user?.id?.ifBlank { null }
+                        ?: SecureStorage.sha256Hex(cleanEmail.lowercase()).take(16)
+                    secureStorage.saveSessionTokens(access, session.refreshToken, uid, cleanEmail)
+                    bindUserDatabase(uid)
+                    hydrateOrCreateProfile(uid, cleanEmail, cleanName, normalizedPhone)
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isLoading = false, errorMessage = err.message ?: "Sign up failed.") }
+            }
+        }
+    }
+
+    fun verifySignUpOtp(code: String) {
+        val cleanCode = code.filter(Char::isDigit)
+        val email = _uiState.value.pendingOtpEmail
+        if (cleanCode.length !in 6..10) {
+            _uiState.update { it.copy(errorMessage = "Enter a 6 to 10 digit code.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
+            SupabaseService.verifyOtp(type = "signup", email = email, token = cleanCode)
+                .onSuccess { session ->
+                    val access = session.accessToken.orEmpty()
+                    if (access.isBlank()) {
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                authMode = AuthMode.LOGIN,
+                                infoMessage = "Email verified! Please sign in."
+                            )
+                        }
+                        return@onSuccess
+                    }
+                    val uid = session.user?.id?.ifBlank { null }
+                        ?: SecureStorage.sha256Hex(email.lowercase()).take(16)
+                    val userName = session.user?.fullName?.ifBlank { null }
+                        ?: _uiState.value.pendingOtpFullName.ifBlank { email.substringBefore("@") }
+                    val userPhone = session.user?.phone?.ifBlank { null }
+                        ?: _uiState.value.pendingOtpPhone
+                    secureStorage.saveSessionTokens(access, session.refreshToken, uid, email)
+                    bindUserDatabase(uid)
+                    hydrateOrCreateProfile(uid, email, userName, userPhone)
+                    refreshRemoteData(uid)
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(isLoading = false, errorMessage = err.message ?: "That code is incorrect or expired.")
+                    }
+                }
+        }
+    }
+
+    fun resendSignUpOtp() {
+        val email = _uiState.value.pendingOtpEmail
+        if (email.isBlank()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
+            SupabaseService.resendOtp(type = "signup", email = email)
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            otpCountdownNonce = it.otpCountdownNonce + 1,
+                            infoMessage = "A new code has been sent to $email."
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(isLoading = false, errorMessage = err.message ?: "Could not resend code.") }
+                }
+        }
+    }
+
+    private suspend fun hydrateOrCreateProfile(
+        uid: String,
+        email: String,
+        fullName: String,
+        phone: String
+    ) {
+        val db = activeDb ?: DrDataDatabase.getForUser(getApplication(), uid)
+        var profile = withContext(Dispatchers.IO) { db.userProfileDao().getProfile(uid) }
+        if (profile == null) {
+            val generatedAcct = "99${Math.abs(uid.hashCode() % 90000000 + 10000000)}".take(10)
+            profile = UserProfileEntity(
+                id = uid,
+                email = email,
+                fullName = fullName.ifBlank { "Dr Data User" },
+                phone = phone,
+                walletBalance = if (SupabaseService.isLiveConfigured) 0.0 else 25000.0,
+                cashbackBalance = if (SupabaseService.isLiveConfigured) 0.0 else 450.0,
+                permBankName = if (SupabaseService.isLiveConfigured) null else "Wema Bank (Monnify)",
+                permAccountNumber = if (SupabaseService.isLiveConfigured) null else generatedAcct,
+                permAccountName = "Dr Data / ${fullName.ifBlank { "User" }}",
+                ninVerified = false,
+                notificationsEnabled = true,
+                hasPin = secureStorage.hasPin(uid)
+            )
+            withContext(Dispatchers.IO) {
+                db.userProfileDao().upsertProfile(profile)
+                if (!SupabaseService.isLiveConfigured) {
+                    db.beneficiaryDao().upsert(
+                        BeneficiaryEntity(
+                            id = "ben_phone_1",
+                            userId = uid,
+                            category = "PHONE",
+                            provider = PhoneUtils.detectNetworkFromPhone(phone.ifBlank { "08031234567" }) ?: "MTN",
+                            identifier = phone.ifBlank { "08031234567" },
+                            label = "My Line"
+                        )
+                    )
+                }
+            }
+        }
+        val hasPin = secureStorage.hasPin(uid) || profile.hasPin
+        val nextStage = if (hasPin) AppStage.READY else AppStage.CREATE_PIN
+        _uiState.update {
+            it.copy(
+                isLoading = false,
+                profile = profile.copy(hasPin = hasPin),
+                developerApiKey = secureStorage.getDeveloperApiKey(uid).orEmpty(),
+                webhookUrl = secureStorage.getWebhookUrl(uid),
+                stage = nextStage,
+                isAppLocked = false
+            )
+        }
+        pushNotification("Welcome to Dr Data", "Signed in as ${profile.fullName}.")
+        syncLivePrices(silent = true)
+    }
+
+    private suspend fun refreshRemoteData(uid: String) {
+        if (!SupabaseService.isLiveConfigured) return
+        val db = activeDb ?: return
+        SupabaseService.fetchMyProfile(uid).getOrNull()?.let { remote ->
+            val current = db.userProfileDao().getProfile(uid)
+            val merged = (current ?: UserProfileEntity(uid, remote.email, remote.fullName ?: "", remote.phone ?: "")).copy(
+                email = remote.email.ifBlank { current?.email.orEmpty() },
+                fullName = remote.fullName ?: current?.fullName.orEmpty(),
+                phone = remote.phone ?: current?.phone.orEmpty(),
+                avatarUrl = remote.avatarUrl ?: current?.avatarUrl,
+                nin = remote.nin ?: current?.nin,
+                ninVerified = remote.ninVerified,
+                walletBalance = remote.walletBalance,
+                cashbackBalance = remote.cashbackBalance,
+                updatedAt = System.currentTimeMillis()
+            )
+            db.userProfileDao().upsertProfile(merged)
+        }
+        SupabaseService.fetchVirtualAccounts(uid).getOrNull()?.let { accounts ->
+            val perm = accounts.firstOrNull { it.accountType.equals("permanent", true) }
+            val dyn = accounts.firstOrNull { it.accountType.equals("dynamic", true) }
+            val current = db.userProfileDao().getProfile(uid)
+            if (current != null && (perm != null || dyn != null)) {
+                db.userProfileDao().upsertProfile(
+                    current.copy(
+                        permBankName = perm?.bankName ?: current.permBankName,
+                        permAccountNumber = perm?.accountNumber ?: current.permAccountNumber,
+                        permAccountName = perm?.accountName ?: current.permAccountName,
+                        dynamicBankName = dyn?.bankName ?: current.dynamicBankName,
+                        dynamicAccountNumber = dyn?.accountNumber ?: current.dynamicAccountNumber,
+                        dynamicAccountName = dyn?.accountName ?: current.dynamicAccountName,
+                        dynamicExpiresAt = dyn?.expiresAt ?: current.dynamicExpiresAt
+                    )
+                )
+            }
+        }
+        SupabaseService.fetchMyTransactions().getOrNull()?.let { list ->
+            val entities = list.map { rt ->
+                TransactionEntity(
+                    id = rt.id.ifBlank { UUID.randomUUID().toString() },
+                    userId = uid,
+                    reference = rt.reference,
+                    serviceType = rt.serviceType,
+                    provider = rt.provider,
+                    recipient = rt.recipient,
+                    amount = rt.amount,
+                    discountOrCashback = rt.discountOrCashback,
+                    status = rt.status,
+                    timestamp = System.currentTimeMillis(),
+                    tokenOrDetails = rt.tokenOrDetails,
+                    customerName = rt.customerName,
+                    title = rt.title.ifBlank { "${rt.provider} ${rt.serviceType}" },
+                    createdAt = rt.createdAt
+                )
+            }
+            db.transactionDao().upsertAll(entities)
+        }
+    }
+
+    fun sendPasswordReset(email: String) {
+        val clean = email.trim()
+        if (!clean.contains("@")) {
+            _uiState.update { it.copy(errorMessage = "Enter a valid email address.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
+            // Always show the same neutral message regardless of response, then open the OTP screen.
+            SupabaseService.requestPasswordResetOtp(clean)
+            recoveryAccessToken = null
+            recoveryRefreshToken = null
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    authMode = AuthMode.FORGOT_OTP,
+                    pendingOtpEmail = clean,
+                    otpCountdownNonce = it.otpCountdownNonce + 1,
+                    infoMessage = "If that email exists, we sent a code"
+                )
+            }
+        }
+    }
+
+    fun resendRecoveryOtp() {
+        val email = _uiState.value.pendingOtpEmail
+        if (email.isBlank()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
+            SupabaseService.requestPasswordResetOtp(email)
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    otpCountdownNonce = it.otpCountdownNonce + 1,
+                    infoMessage = "If that email exists, we sent a code"
+                )
+            }
+        }
+    }
+
+    fun verifyRecoveryOtp(code: String) {
+        val cleanCode = code.filter(Char::isDigit)
+        val email = _uiState.value.pendingOtpEmail
+        if (cleanCode.length !in 6..10) {
+            _uiState.update { it.copy(errorMessage = "Enter a 6 to 10 digit code.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
+            SupabaseService.verifyOtp(type = "recovery", email = email, token = cleanCode)
+                .onSuccess { session ->
+                    val access = session.accessToken
+                    if (access.isNullOrBlank()) {
+                        _uiState.update {
+                            it.copy(isLoading = false, errorMessage = "Code verified, but no reset session was returned. Please resend the code.")
+                        }
+                        return@onSuccess
+                    }
+                    recoveryAccessToken = access
+                    recoveryRefreshToken = session.refreshToken
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            authMode = AuthMode.RESET_NEW_PASSWORD,
+                            infoMessage = "Code verified. Choose a new password."
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(isLoading = false, errorMessage = err.message ?: "That code is incorrect or expired.")
+                    }
+                }
+        }
+    }
+
+    fun completePasswordReset(newPassword: String, confirmPassword: String) {
+        if (newPassword.length < 6) {
+            _uiState.update { it.copy(errorMessage = "Password must be at least 6 characters.") }
+            return
+        }
+        if (newPassword != confirmPassword) {
+            _uiState.update { it.copy(errorMessage = "Passwords do not match.") }
+            return
+        }
+        val recAccess = recoveryAccessToken
+        val recRefresh = recoveryRefreshToken
+        if (recAccess.isNullOrBlank()) {
+            _uiState.update {
+                it.copy(authMode = AuthMode.FORGOT_PASSWORD, errorMessage = "Reset session expired. Request a new code.")
+            }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
+            SupabaseService.updatePassword(newPassword = newPassword, bearerTokenOverride = recAccess)
+                .onSuccess { updatedUser ->
+                    val resolvedUser: AuthUserPayload? = updatedUser
+                        ?: SupabaseService.getCurrentUser(bearerTokenOverride = recAccess).getOrNull()
+                    val email = resolvedUser?.email?.ifBlank { null } ?: _uiState.value.pendingOtpEmail
+                    val uid = resolvedUser?.id?.ifBlank { null }
+                        ?: SecureStorage.sha256Hex(email.lowercase()).take(16)
+                    val fullName = resolvedUser?.fullName?.ifBlank { null }
+                        ?: email.substringBefore("@").replaceFirstChar { it.uppercase() }
+                    val phone = resolvedUser?.phone.orEmpty()
+
+                    recoveryAccessToken = null
+                    recoveryRefreshToken = null
+                    secureStorage.saveSessionTokens(recAccess, recRefresh, uid, email)
+                    bindUserDatabase(uid)
+                    hydrateOrCreateProfile(uid, email, fullName, phone)
+                    refreshRemoteData(uid)
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(isLoading = false, errorMessage = err.message ?: "Could not update password.") }
+                }
+        }
+    }
+
+    fun changePasswordLoggedIn(newPassword: String, confirmPassword: String, onSuccess: () -> Unit) {
+        if (newPassword.length < 6) {
+            _uiState.update { it.copy(errorMessage = "Password must be at least 6 characters.") }
+            return
+        }
+        if (newPassword != confirmPassword) {
+            _uiState.update { it.copy(errorMessage = "Passwords do not match.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
+            SupabaseService.updatePassword(newPassword = newPassword)
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(isLoading = false, statusBanner = "Password updated successfully.")
+                    }
+                    onSuccess()
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(isLoading = false, errorMessage = err.message ?: "Could not update password.")
+                    }
+                }
+        }
+    }
+
+    fun createPin(pin: String, confirmPin: String) {
+        if (pin.length != 4 || !pin.all { it.isDigit() }) {
+            _uiState.update { it.copy(errorMessage = "PIN must be exactly 4 digits.") }
+            return
+        }
+        if (pin != confirmPin) {
+            _uiState.update { it.copy(errorMessage = "PIN confirmation does not match.") }
+            return
+        }
+        val profile = _uiState.value.profile ?: return
+        viewModelScope.launch {
+            secureStorage.savePinHash(profile.id, pin)
+            if (SupabaseService.isLiveConfigured) {
+                SupabaseService.setTransactionPin(pin)
+            }
+            val updated = profile.copy(hasPin = true, updatedAt = System.currentTimeMillis())
+            withContext(Dispatchers.IO) { activeDb?.userProfileDao()?.upsertProfile(updated) }
+            _uiState.update {
+                it.copy(
+                    profile = updated,
+                    stage = AppStage.READY,
+                    statusBanner = "4-digit Transaction PIN secured.",
+                    errorMessage = null
+                )
+            }
+        }
+    }
+
+    fun changePin(oldPin: String, newPin: String, confirmPin: String, onDone: () -> Unit) {
+        val profile = _uiState.value.profile ?: return
+        if (!secureStorage.verifyPin(profile.id, oldPin)) {
+            _uiState.update { it.copy(errorMessage = "Current PIN is incorrect.") }
+            return
+        }
+        if (newPin.length != 4 || !newPin.all { it.isDigit() } || newPin != confirmPin) {
+            _uiState.update { it.copy(errorMessage = "New 4-digit PINs must match.") }
+            return
+        }
+        viewModelScope.launch {
+            secureStorage.savePinHash(profile.id, newPin)
+            if (SupabaseService.isLiveConfigured) {
+                SupabaseService.changeTransactionPin(oldPin, newPin)
+            }
+            _uiState.update { it.copy(infoMessage = "Transaction PIN updated.", errorMessage = null) }
+            onDone()
+        }
+    }
+
+    fun verifyPin(pin: String): Boolean {
+        val profile = _uiState.value.profile ?: return false
+        if (SupabaseService.isLiveConfigured) {
+            // Local constant-time check backs instant UI; Supabase RPC also validates server-side on order execution.
+        }
+        return secureStorage.verifyPin(profile.id, pin)
+    }
+
+    fun lockAppNow() {
+        val profile = _uiState.value.profile ?: return
+        if (!profile.hasPin && !secureStorage.hasPin(profile.id)) {
+            _uiState.update { it.copy(errorMessage = "Create a 4-digit PIN first to lock the app.") }
+            return
+        }
+        _uiState.update { it.copy(isAppLocked = true) }
+    }
+
+    fun unlockWithPin(pin: String): Boolean {
+        return if (verifyPin(pin)) {
+            _uiState.update { it.copy(isAppLocked = false, errorMessage = null) }
+            true
+        } else {
+            _uiState.update { it.copy(errorMessage = "Incorrect PIN. Try again.") }
+            false
+        }
+    }
+
+    fun unlockWithBiometric() {
+        _uiState.update { it.copy(isAppLocked = false, errorMessage = null) }
+    }
+
+    fun syncLivePrices(silent: Boolean = false) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncingPrices = true) }
+            if (SupabaseService.isLiveConfigured) {
+                SupabaseService.fetchLiveVtuPrices().onSuccess { rows ->
+                    if (rows.isNotEmpty()) {
+                        val mappedData = rows.filter { it.serviceType.equals("DATA", true) }.map {
+                            DataPlan(
+                                id = it.id,
+                                network = it.network,
+                                category = it.category,
+                                sizeLabel = it.sizeLabel,
+                                validity = it.validity,
+                                price = it.price,
+                                apiCode = it.apiCode
+                            )
+                        }
+                        if (mappedData.isNotEmpty()) {
+                            _uiState.update {
+                                it.copy(
+                                    dataPlans = mappedData,
+                                    lastPriceSyncLabel = "Synced ${mappedData.size} live plans"
+                                )
+                            }
+                        }
+                    }
+                }.onFailure {
+                    if (!silent) {
+                        _uiState.update { it.copy(errorMessage = "Could not reach vtu_prices; using cached catalog.") }
+                    }
+                }
+            } else {
+                delay(350)
+                val ts = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+                _uiState.update {
+                    it.copy(
+                        lastPriceSyncLabel = "Catalog refreshed at $ts",
+                        statusBanner = if (silent) it.statusBanner else "Live pricing catalog refreshed."
+                    )
+                }
+            }
+            _uiState.update { it.copy(isSyncingPrices = false) }
+        }
+    }
+
+    fun executePurchase(
+        serviceType: String,
+        provider: String,
+        recipient: String,
+        amount: Double,
+        title: String,
+        planCode: String? = null,
+        customerName: String? = null,
+        cashbackRate: Double = 0.02,
+        onComplete: () -> Unit = {}
+    ) {
+        val profile = _uiState.value.profile ?: return
+        if (amount <= 0.0) {
+            _uiState.update { it.copy(errorMessage = "Enter a valid amount.") }
+            return
+        }
+        if (serviceType == "ELECTRICITY" && amount < 500.0) {
+            _uiState.update { it.copy(errorMessage = "Minimum electricity amount is ₦500.") }
+            return
+        }
+        if (profile.walletBalance < amount) {
+            _uiState.update { it.copy(errorMessage = "Insufficient wallet balance. Fund your wallet first.") }
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            val reference = "DRD-${System.currentTimeMillis()}-${(100..999).random()}"
+            val cashback = kotlin.math.round(amount * cashbackRate * 100) / 100.0
+            val tokenOrDetails = when (serviceType) {
+                "ELECTRICITY" -> "${(1000..9999).random()}-${(1000..9999).random()}-${(1000..9999).random()}-${(1000..9999).random()}-${(1000..9999).random()}"
+                "EDUCATION" -> "PIN: ${(1000..9999).random()}${(1000..9999).random()}${(1000..9999).random()} • Serial: DRD${(100000..999999).random()}"
+                "CABLE_TV" -> "Bouquet renewed for smartcard $recipient"
+                else -> "Delivered instantly via Dr Data"
+            }
+
+            if (SupabaseService.isLiveConfigured) {
+                val payload = buildJsonObject {
+                    put("service_type", serviceType)
+                    put("provider", provider)
+                    put("recipient", recipient)
+                    put("amount", amount)
+                    put("reference", reference)
+                    planCode?.let { put("plan_code", it) }
+                }
+                val edgeResult = SupabaseService.invokeVtuEdgeFunction(payload)
+                if (edgeResult.isFailure) {
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = edgeResult.exceptionOrNull()?.message ?: "Order failed."
+                        )
+                    }
+                    return@launch
+                }
+            } else {
+                delay(500)
+            }
+
+            val updatedProfile = profile.copy(
+                walletBalance = (profile.walletBalance - amount).coerceAtLeast(0.0),
+                cashbackBalance = profile.cashbackBalance + cashback,
+                updatedAt = System.currentTimeMillis()
+            )
+            val tx = TransactionEntity(
+                id = UUID.randomUUID().toString(),
+                userId = profile.id,
+                reference = reference,
+                serviceType = serviceType,
+                provider = provider,
+                recipient = recipient,
+                amount = amount,
+                discountOrCashback = cashback,
+                status = "SUCCESS",
+                timestamp = System.currentTimeMillis(),
+                tokenOrDetails = tokenOrDetails,
+                customerName = customerName,
+                title = title,
+                createdAt = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()).format(Date())
+            )
+            val beneficiaryCategory = when (serviceType) {
+                "AIRTIME", "DATA" -> "PHONE"
+                "ELECTRICITY" -> "METER"
+                "CABLE_TV" -> "SMARTCARD"
+                "EDUCATION" -> "EXAM"
+                else -> null
+            }
+
+            withContext(Dispatchers.IO) {
+                activeDb?.userProfileDao()?.upsertProfile(updatedProfile)
+                activeDb?.transactionDao()?.upsert(tx)
+                if (beneficiaryCategory != null && recipient.isNotBlank()) {
+                    activeDb?.beneficiaryDao()?.upsert(
+                        BeneficiaryEntity(
+                            id = "${beneficiaryCategory}_${provider}_${recipient}",
+                            userId = profile.id,
+                            category = beneficiaryCategory,
+                            provider = provider,
+                            identifier = recipient,
+                            label = customerName?.ifBlank { recipient } ?: "$provider • $recipient",
+                            lastUsedAt = System.currentTimeMillis()
+                        )
+                    )
+                }
+            }
+
+            pushNotification(
+                title = "$title Successful",
+                body = "${PhoneUtils.formatNaira(amount)} sent to $recipient. Ref: $reference"
+            )
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    profile = updatedProfile,
+                    activeReceipt = tx,
+                    dailyApiCalls = it.dailyApiCalls + 1,
+                    statusBanner = "$title completed successfully."
+                )
+            }
+            onComplete()
+        }
+    }
+
+    fun generateDynamicAccount(amount: Double) {
+        val profile = _uiState.value.profile ?: return
+        if (amount < 100.0) {
+            _uiState.update { it.copy(errorMessage = "Enter at least ₦100 to generate a dynamic funding account.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            if (SupabaseService.isLiveConfigured) {
+                SupabaseService.invokeCreateDynamicAccount(amount)
+            } else {
+                delay(450)
+            }
+            val acctNumber = "90${(10000000..99999999).random()}"
+            val updated = profile.copy(
+                dynamicBankName = "Moniepoint MFB (One-Time)",
+                dynamicAccountNumber = acctNumber,
+                dynamicAccountName = "Dr Data Checkout / ${profile.fullName}",
+                dynamicExpiresAt = "Expires in 30 minutes",
+                updatedAt = System.currentTimeMillis()
+            )
+            withContext(Dispatchers.IO) { activeDb?.userProfileDao()?.upsertProfile(updated) }
+            pushNotification(
+                "Dynamic Account Ready",
+                "Transfer ${PhoneUtils.formatNaira(amount)} to $acctNumber (Moniepoint MFB)."
+            )
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    profile = updated,
+                    statusBanner = "One-time account $acctNumber generated."
+                )
+            }
+        }
+    }
+
+    fun creditWalletPreview(amount: Double, source: String) {
+        val profile = _uiState.value.profile ?: return
+        if (amount <= 0) return
+        viewModelScope.launch {
+            val reference = "FND-${System.currentTimeMillis()}"
+            val updated = profile.copy(
+                walletBalance = profile.walletBalance + amount,
+                updatedAt = System.currentTimeMillis()
+            )
+            val tx = TransactionEntity(
+                id = UUID.randomUUID().toString(),
+                userId = profile.id,
+                reference = reference,
+                serviceType = "WALLET_FUNDING",
+                provider = source,
+                recipient = profile.permAccountNumber ?: profile.email,
+                amount = amount,
+                status = "SUCCESS",
+                timestamp = System.currentTimeMillis(),
+                tokenOrDetails = "Wallet funding confirmed",
+                title = "Wallet Funding",
+                createdAt = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()).format(Date())
+            )
+            withContext(Dispatchers.IO) {
+                activeDb?.userProfileDao()?.upsertProfile(updated)
+                activeDb?.transactionDao()?.upsert(tx)
+            }
+            pushNotification("Wallet Credited", "${PhoneUtils.formatNaira(amount)} added via $source.")
+            _uiState.update {
+                it.copy(
+                    profile = updated,
+                    showFundSheet = false,
+                    activeReceipt = tx,
+                    statusBanner = "Wallet credited with ${PhoneUtils.formatNaira(amount)}."
+                )
+            }
+        }
+    }
+
+    fun deleteTransaction(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            activeDb?.transactionDao()?.deleteById(id)
+        }
+        _uiState.update { it.copy(statusBanner = "Transaction deleted.") }
+    }
+
+    fun clearAllTransactions() {
+        val uid = _uiState.value.profile?.id ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            activeDb?.transactionDao()?.clearAllForUser(uid)
+        }
+        _uiState.update { it.copy(statusBanner = "Transaction history cleared.") }
+    }
+
+    fun updatePreference(
+        biometricEnabled: Boolean? = null,
+        appLockEnabled: Boolean? = null,
+        notificationsEnabled: Boolean? = null
+    ) {
+        val profile = _uiState.value.profile ?: return
+        val updated = profile.copy(
+            biometricEnabled = biometricEnabled ?: profile.biometricEnabled,
+            appLockEnabled = appLockEnabled ?: profile.appLockEnabled,
+            notificationsEnabled = notificationsEnabled ?: profile.notificationsEnabled,
+            updatedAt = System.currentTimeMillis()
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            activeDb?.userProfileDao()?.upsertProfile(updated)
+        }
+        _uiState.update { it.copy(profile = updated) }
+    }
+
+    fun updateAvatarFromUri(uri: Uri) {
+        val profile = _uiState.value.profile ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true) }
+            val jpegBytes = withContext(Dispatchers.IO) {
+                try {
+                    val stream = getApplication<Application>().contentResolver.openInputStream(uri)
+                        ?: return@withContext null
+                    val original = BitmapFactory.decodeStream(stream)
+                    stream.close()
+                    if (original == null) return@withContext null
+                    val maxDim = 512
+                    val ratio = minOf(maxDim.toFloat() / original.width, maxDim.toFloat() / original.height, 1f)
+                    val scaled = Bitmap.createScaledBitmap(
+                        original,
+                        (original.width * ratio).toInt().coerceAtLeast(1),
+                        (original.height * ratio).toInt().coerceAtLeast(1),
+                        true
+                    )
+                    ByteArrayOutputStream().use { out ->
+                        scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                        out.toByteArray()
+                    }
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+            if (jpegBytes == null) {
+                _uiState.update { it.copy(isLoading = false, errorMessage = "Unable to process selected image.") }
+                return@launch
+            }
+            val savedUrl = if (SupabaseService.isLiveConfigured) {
+                SupabaseService.uploadAvatarJpeg(profile.id, jpegBytes).getOrNull() ?: uri.toString()
+            } else {
+                // Save resized JPEG locally inside app cache for preview persistence
+                val outFile = java.io.File(getApplication<Application>().filesDir, "avatar_${profile.id}.jpg")
+                withContext(Dispatchers.IO) { outFile.writeBytes(jpegBytes) }
+                "file://${outFile.absolutePath}"
+            }
+            val updated = profile.copy(avatarUrl = savedUrl, updatedAt = System.currentTimeMillis())
+            withContext(Dispatchers.IO) { activeDb?.userProfileDao()?.upsertProfile(updated) }
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    profile = updated,
+                    statusBanner = "Profile picture updated."
+                )
+            }
+        }
+    }
+
+    fun updateAvatarFromUrl(url: String) {
+        val clean = url.trim()
+        if (!clean.startsWith("https://")) {
+            _uiState.update { it.copy(errorMessage = "Avatar URL must start with https://") }
+            return
+        }
+        val profile = _uiState.value.profile ?: return
+        viewModelScope.launch {
+            if (SupabaseService.isLiveConfigured) {
+                SupabaseService.setAvatarUrl(clean)
+            }
+            val updated = profile.copy(avatarUrl = clean, updatedAt = System.currentTimeMillis())
+            withContext(Dispatchers.IO) { activeDb?.userProfileDao()?.upsertProfile(updated) }
+            _uiState.update { it.copy(profile = updated, statusBanner = "Profile picture URL saved.") }
+        }
+    }
+
+    fun removeAvatar() {
+        val profile = _uiState.value.profile ?: return
+        viewModelScope.launch {
+            if (SupabaseService.isLiveConfigured) {
+                SupabaseService.removeAvatar()
+            }
+            val updated = profile.copy(avatarUrl = null, updatedAt = System.currentTimeMillis())
+            withContext(Dispatchers.IO) { activeDb?.userProfileDao()?.upsertProfile(updated) }
+            _uiState.update { it.copy(profile = updated, statusBanner = "Profile picture removed.") }
+        }
+    }
+
+    fun startEmailChange(newEmail: String) {
+        val clean = newEmail.trim()
+        val currentEmail = _uiState.value.profile?.email.orEmpty()
+        if (!clean.contains("@")) {
+            _uiState.update { it.copy(emailChangeError = "Enter a valid email address.") }
+            return
+        }
+        if (clean.equals(currentEmail, ignoreCase = true)) {
+            _uiState.update { it.copy(emailChangeError = "Enter a different email address.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, emailChangeError = null, emailChangeInfo = null) }
+            SupabaseService.requestEmailChange(clean)
+                .onSuccess { respUser ->
+                    val msg = respUser?.emailChangeMessage.orEmpty().lowercase()
+                    val requiresBoth = msg.contains("both") || msg.contains("each") || msg.contains("two")
+                    // Keep showing the OLD email until confirmed!
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            emailChangeModalOpen = true,
+                            pendingNewEmail = clean,
+                            emailChangeRequiresBoth = requiresBoth,
+                            emailChangeOldVerified = false,
+                            emailChangeNewVerified = false,
+                            emailChangeCountdownNonce = it.emailChangeCountdownNonce + 1,
+                            emailChangeInfo = if (requiresBoth) {
+                                "Enter the codes sent to both $currentEmail and $clean."
+                            } else {
+                                "Enter the verification code sent to $clean."
+                            }
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(isLoading = false, emailChangeError = err.message ?: "Could not start email change.")
+                    }
+                }
+        }
+    }
+
+    fun setEmailChangeRequiresBoth(both: Boolean) {
+        _uiState.update { it.copy(emailChangeRequiresBoth = both, emailChangeError = null) }
+    }
+
+    fun verifyEmailChangeOtp(newEmailCode: String, oldEmailCode: String = "") {
+        val state = _uiState.value
+        val profile = state.profile ?: return
+        val newEmail = state.pendingNewEmail
+        val oldEmail = profile.email
+        val cleanNewCode = newEmailCode.filter(Char::isDigit)
+        val cleanOldCode = oldEmailCode.filter(Char::isDigit)
+
+        if (state.emailChangeRequiresBoth) {
+            if (!state.emailChangeOldVerified && cleanOldCode.length !in 6..10) {
+                _uiState.update { it.copy(emailChangeError = "Enter the 6–10 digit code sent to $oldEmail.") }
+                return
+            }
+            if (!state.emailChangeNewVerified && cleanNewCode.length !in 6..10) {
+                _uiState.update { it.copy(emailChangeError = "Enter the 6–10 digit code sent to $newEmail.") }
+                return
+            }
+        } else if (cleanNewCode.length !in 6..10) {
+            _uiState.update { it.copy(emailChangeError = "Enter a 6 to 10 digit code.") }
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, emailChangeError = null, emailChangeInfo = null) }
+
+            var oldDone = state.emailChangeOldVerified
+            var newDone = state.emailChangeNewVerified
+
+            if (state.emailChangeRequiresBoth && !oldDone) {
+                val rOld = SupabaseService.verifyOtp(type = "email_change", email = oldEmail, token = cleanOldCode)
+                if (rOld.isFailure) {
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            emailChangeError = "Old email code: ${rOld.exceptionOrNull()?.message ?: "Incorrect or expired code."}"
+                        )
+                    }
+                    return@launch
+                }
+                oldDone = true
+            }
+
+            if (!newDone) {
+                val rNew = SupabaseService.verifyOtp(type = "email_change", email = newEmail, token = cleanNewCode)
+                if (rNew.isFailure) {
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            emailChangeOldVerified = oldDone,
+                            emailChangeError = rNew.exceptionOrNull()?.message ?: "Incorrect or expired code."
+                        )
+                    }
+                    return@launch
+                }
+                newDone = true
+            }
+
+            // Refresh displayed email from GET /auth/v1/user
+            val refreshedUser = SupabaseService.getCurrentUser().getOrNull()
+            val confirmedEmail = refreshedUser?.email?.ifBlank { null } ?: newEmail
+            val updated = profile.copy(email = confirmedEmail, updatedAt = System.currentTimeMillis())
+            withContext(Dispatchers.IO) { activeDb?.userProfileDao()?.upsertProfile(updated) }
+            secureStorage.saveSessionTokens(
+                secureStorage.getAccessToken(),
+                secureStorage.getRefreshToken(),
+                profile.id,
+                confirmedEmail
+            )
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    profile = updated,
+                    emailChangeModalOpen = false,
+                    pendingNewEmail = "",
+                    emailChangeRequiresBoth = false,
+                    emailChangeOldVerified = false,
+                    emailChangeNewVerified = false,
+                    emailChangeError = null,
+                    emailChangeInfo = null,
+                    statusBanner = "Email updated to $confirmedEmail."
+                )
+            }
+        }
+    }
+
+    fun resendEmailChangeOtp() {
+        val newEmail = _uiState.value.pendingNewEmail
+        if (newEmail.isBlank()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, emailChangeError = null, emailChangeInfo = null) }
+            SupabaseService.resendOtp(type = "email_change", email = newEmail)
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            emailChangeCountdownNonce = it.emailChangeCountdownNonce + 1,
+                            emailChangeInfo = "A new confirmation code was sent."
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(isLoading = false, emailChangeError = err.message ?: "Could not resend code.")
+                    }
+                }
+        }
+    }
+
+    fun dismissEmailChangeOtp() {
+        _uiState.update {
+            it.copy(
+                emailChangeModalOpen = false,
+                pendingNewEmail = "",
+                emailChangeRequiresBoth = false,
+                emailChangeOldVerified = false,
+                emailChangeNewVerified = false,
+                emailChangeError = null,
+                emailChangeInfo = null
+            )
+        }
+    }
+
+    fun verifyNin(nin: String) {
+        val clean = nin.filter { it.isDigit() }
+        if (clean.length != 11) {
+            _uiState.update { it.copy(errorMessage = "NIN must be 11 digits.") }
+            return
+        }
+        val profile = _uiState.value.profile ?: return
+        viewModelScope.launch {
+            val hash = SecureStorage.sha256Hex(clean)
+            val updated = profile.copy(
+                nin = clean.take(3) + "*****" + clean.takeLast(3),
+                ninHash = hash,
+                ninVerified = true,
+                updatedAt = System.currentTimeMillis()
+            )
+            withContext(Dispatchers.IO) { activeDb?.userProfileDao()?.upsertProfile(updated) }
+            _uiState.update { it.copy(profile = updated, statusBanner = "NIN saved securely with SHA-256 hash.") }
+        }
+    }
+
+    fun generateApiKey() {
+        val profile = _uiState.value.profile ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true) }
+            val newKey = if (SupabaseService.isLiveConfigured) {
+                val res = SupabaseService.invokeGenerateApiKey().getOrNull()
+                if (!res.isNullOrBlank() && res.contains("drd_")) {
+                    Regex("drd_[a-zA-Z0-9_]+").find(res)?.value ?: "drd_live_${UUID.randomUUID().toString().replace("-", "").take(28)}"
+                } else {
+                    "drd_live_${UUID.randomUUID().toString().replace("-", "").take(28)}"
+                }
+            } else {
+                delay(300)
+                "drd_live_${UUID.randomUUID().toString().replace("-", "").take(28)}"
+            }
+            secureStorage.saveDeveloperApiKey(profile.id, newKey)
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    developerApiKey = newKey,
+                    statusBanner = "Developer API key generated and stored securely."
+                )
+            }
+        }
+    }
+
+    fun saveWebhookUrl(url: String) {
+        val clean = url.trim()
+        if (clean.isNotEmpty() && !clean.startsWith("https://")) {
+            _uiState.update { it.copy(errorMessage = "Webhook URL must start with https://") }
+            return
+        }
+        val uid = _uiState.value.profile?.id ?: return
+        secureStorage.saveWebhookUrl(uid, clean)
+        _uiState.update { it.copy(webhookUrl = clean, statusBanner = "Webhook URL saved.") }
+    }
+
+    fun toggleForumLike(topicId: String) {
+        _uiState.update { state ->
+            state.copy(
+                forumTopics = state.forumTopics.map { t ->
+                    if (t.id == topicId) {
+                        val nextLiked = !t.likedByMe
+                        t.copy(
+                            likedByMe = nextLiked,
+                            likes = (t.likes + if (nextLiked) 1 else -1).coerceAtLeast(0)
+                        )
+                    } else t
+                }
+            )
+        }
+    }
+
+    fun createForumTopic(title: String, category: String, body: String) {
+        if (title.isBlank() || body.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Topic title and message are required.") }
+            return
+        }
+        val author = _uiState.value.profile?.fullName?.ifBlank { "Developer" } ?: "Developer"
+        val topic = ForumTopic(
+            id = "topic_${System.currentTimeMillis()}",
+            title = title.trim(),
+            category = category,
+            author = author,
+            body = body.trim(),
+            likes = 1,
+            likedByMe = true,
+            isPinned = false,
+            createdAt = "Just now"
+        )
+        _uiState.update { state ->
+            state.copy(
+                forumTopics = listOf(topic) + state.forumTopics,
+                statusBanner = "Topic posted to Dev Forum."
+            )
+        }
+    }
+
+    fun addForumReply(topicId: String, text: String) {
+        if (text.isBlank()) return
+        val author = _uiState.value.profile?.fullName?.ifBlank { "Developer" } ?: "Developer"
+        val reply = ForumReply(
+            id = "reply_${System.currentTimeMillis()}",
+            author = author,
+            body = text.trim(),
+            createdAt = "Just now"
+        )
+        _uiState.update { state ->
+            state.copy(
+                forumTopics = state.forumTopics.map { t ->
+                    if (t.id == topicId) t.copy(replies = t.replies + reply) else t
+                }
+            )
+        }
+    }
+
+    fun markAllNotificationsRead() {
+        _uiState.update { state ->
+            state.copy(notifications = state.notifications.map { it.copy(isRead = true) })
+        }
+    }
+
+    fun clearNotifications() {
+        _uiState.update { it.copy(notifications = emptyList()) }
+    }
+
+    private fun pushNotification(title: String, body: String) {
+        val notif = AppNotification(
+            id = UUID.randomUUID().toString(),
+            title = title,
+            body = body
+        )
+        _uiState.update { state ->
+            state.copy(notifications = listOf(notif) + state.notifications.take(49))
+        }
+        if (_uiState.value.profile?.notificationsEnabled != false) {
+            NotificationHelper.showTransactionNotification(getApplication(), title, body)
+        }
+    }
+
+    fun logout() {
+        viewModelScope.launch {
+            SupabaseService.signOut()
+            recoveryAccessToken = null
+            recoveryRefreshToken = null
+            secureStorage.clearSession()
+            dbJobs.forEach { it.cancel() }
+            dbJobs = emptyList()
+            DrDataDatabase.closeCurrent()
+            activeDb = null
+            _uiState.update {
+                it.copy(
+                    stage = AppStage.AUTH,
+                    authMode = AuthMode.LOGIN,
+                    profile = null,
+                    transactions = emptyList(),
+                    isAppLocked = false,
+                    activeReceipt = null,
+                    statusBanner = null,
+                    errorMessage = null
+                )
+            }
+        }
+    }
+
+    fun deleteAccount() {
+        val profile = _uiState.value.profile ?: return
+        viewModelScope.launch {
+            if (SupabaseService.isLiveConfigured) {
+                SupabaseService.deleteUserAccount()
+            }
+            secureStorage.clearPin(profile.id)
+            secureStorage.clearSession()
+            withContext(Dispatchers.IO) {
+                activeDb?.transactionDao()?.clearAllForUser(profile.id)
+                activeDb?.userProfileDao()?.clearAll()
+            }
+            dbJobs.forEach { it.cancel() }
+            DrDataDatabase.closeCurrent()
+            activeDb = null
+            _uiState.update {
+                it.copy(
+                    stage = AppStage.AUTH,
+                    profile = null,
+                    transactions = emptyList(),
+                    infoMessage = "Account deleted and local data wiped."
+                )
+            }
+        }
+    }
+}

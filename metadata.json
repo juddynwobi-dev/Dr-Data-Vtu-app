@@ -1,0 +1,6 @@
+{
+  "name": "Dr Data",
+  "description": "Nigerian VTU & bills payment app for airtime, data bundles, electricity, cable TV, education exam PINs, virtual accounts, and developer API tools.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
