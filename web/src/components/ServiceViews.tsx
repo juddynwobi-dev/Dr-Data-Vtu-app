@@ -578,20 +578,96 @@ export const BillsView: React.FC<{
 };
 
 export const DynamicAccountView: React.FC<{
+  permanentAccount: { bank: string; number: string; name: string } | null;
   dynamicAccount: { bank: string; number: string; name: string; expires: string } | null;
+  isCreatingPermanent: boolean;
+  permanentError: string | null;
+  isCreatingDynamic: boolean;
+  dynamicError: string | null;
+  onCreatePermanent: (nin?: string) => void;
   onGenerate: (amount: number) => void;
   onPreviewCredit: (amount: number) => void;
   onToast: (msg: string) => void;
-}> = ({ dynamicAccount, onGenerate, onPreviewCredit, onToast }) => {
+}> = ({
+  permanentAccount,
+  dynamicAccount,
+  isCreatingPermanent,
+  permanentError,
+  isCreatingDynamic,
+  dynamicError,
+  onCreatePermanent,
+  onGenerate,
+  onPreviewCredit,
+  onToast,
+}) => {
   const [amount, setAmount] = useState('5000');
+  const [nin, setNin] = useState('');
 
   return (
     <div className="space-y-6 max-w-4xl">
       <div>
-        <h2 className="text-2xl font-bold">Dynamic Virtual Account</h2>
+        <h2 className="text-2xl font-bold">Virtual Accounts</h2>
         <p className="text-sm text-slate-500 dark:text-slate-400">
-          Generate a temporary bank transfer account and jump straight to your banking app.
+          Create your dedicated permanent account or generate a one-time funding bank account.
         </p>
+      </div>
+
+      <div className="rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-6 space-y-4">
+        <div className="text-base font-bold">Permanent Virtual Account</div>
+        {permanentAccount ? (
+          <div className="rounded-2xl bg-brand-light dark:bg-brand-dark/40 border border-brand/30 p-5 flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="text-xs font-semibold text-brand-dark dark:text-indigo-200">
+                {permanentAccount.bank}
+              </div>
+              <div className="text-3xl font-extrabold font-mono tracking-wide">{permanentAccount.number}</div>
+              <div className="text-xs text-slate-600 dark:text-slate-300">{permanentAccount.name}</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                navigator.clipboard?.writeText(permanentAccount.number);
+                onToast('Permanent account copied');
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-white dark:bg-navy-surface px-4 py-2 text-xs font-semibold border border-slate-200 dark:border-navy-outline"
+            >
+              <Copy className="w-3.5 h-3.5" /> Copy Account
+            </button>
+          </div>
+        ) : (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const cleanNin = nin.replace(/\D/g, '');
+              onCreatePermanent(cleanNin || undefined);
+            }}
+            className="flex flex-wrap gap-3 items-end"
+          >
+            <div className="flex-1 min-w-[200px]">
+              <label className="text-xs font-semibold text-slate-500">NIN (Optional, 11 digits)</label>
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={11}
+                placeholder="Only if required by your bank"
+                value={nin}
+                onChange={(e) => setNin(e.target.value.replace(/\D/g, '').slice(0, 11))}
+                className="mt-1 w-full rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-4 py-2.5 text-sm font-mono"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={isCreatingPermanent}
+              className="inline-flex items-center gap-2 rounded-xl bg-brand hover:bg-brand-dark disabled:opacity-60 text-white px-5 py-2.5 text-sm font-semibold"
+            >
+              <Building2 className="w-4 h-4" />
+              {isCreatingPermanent ? 'Creating...' : 'Create Permanent Account'}
+            </button>
+            {permanentError && (
+              <div className="w-full text-xs font-medium text-red-600 dark:text-red-400">{permanentError}</div>
+            )}
+          </form>
+        )}
       </div>
 
       <form
@@ -601,6 +677,7 @@ export const DynamicAccountView: React.FC<{
         }}
         className="rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-6 flex flex-wrap gap-3 items-end"
       >
+        <div className="w-full text-base font-bold">One-Time Dynamic Account</div>
         <div className="flex-1 min-w-[200px]">
           <label className="text-xs font-semibold text-slate-500">Funding Amount (₦)</label>
           <input
@@ -613,20 +690,25 @@ export const DynamicAccountView: React.FC<{
         </div>
         <button
           type="submit"
-          className="inline-flex items-center gap-2 rounded-xl bg-brand hover:bg-brand-dark text-white px-5 py-2.5 text-sm font-semibold"
+          disabled={isCreatingDynamic}
+          className="inline-flex items-center gap-2 rounded-xl bg-brand hover:bg-brand-dark disabled:opacity-60 text-white px-5 py-2.5 text-sm font-semibold"
         >
-          <Building2 className="w-4 h-4" /> Generate Account
+          <Building2 className="w-4 h-4" />
+          {isCreatingDynamic ? 'Generating...' : 'Generate Account'}
         </button>
+        {dynamicError && (
+          <div className="w-full text-xs font-medium text-red-600 dark:text-red-400">{dynamicError}</div>
+        )}
       </form>
 
       {dynamicAccount && (
         <div className="rounded-2xl bg-brand-light dark:bg-brand-dark/40 border border-brand/30 p-6 flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-1">
             <div className="text-xs font-semibold text-brand-dark dark:text-indigo-200">
-              {dynamicAccount.bank} • {dynamicAccount.expires}
+              Flutter MFB • {dynamicAccount.expires}
             </div>
             <div className="text-3xl font-extrabold font-mono tracking-wide">{dynamicAccount.number}</div>
-            <div className="text-xs text-slate-600 dark:text-slate-300">{dynamicAccount.name}</div>
+            <div className="text-xs text-slate-600 dark:text-slate-300">wallet top up</div>
           </div>
           <div className="flex gap-2">
             <button

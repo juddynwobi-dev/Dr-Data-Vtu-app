@@ -44,12 +44,15 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -115,10 +118,13 @@ fun HomeDashboardScreen(
     onNavigateForum: () -> Unit,
     onNavigateNotifications: () -> Unit,
     onNavigateHistory: () -> Unit,
-    onOpenReceipt: (TransactionEntity) -> Unit
+    onOpenReceipt: (TransactionEntity) -> Unit,
+    onCreatePermanentAccount: (String?) -> Unit
 ) {
     val context = LocalContext.current
     val profile = state.profile
+    var showCreatePermDialog by remember { mutableStateOf(false) }
+    var ninInput by remember { mutableStateOf("") }
     val firstName = profile?.fullName?.trim()?.substringBefore(" ")?.ifBlank { "there" } ?: "there"
     val initials = (profile?.fullName?.trim()?.split(" ")?.take(2)?.mapNotNull { it.firstOrNull()?.uppercaseChar() }?.joinToString("") ?: "DD")
 
@@ -540,16 +546,23 @@ fun HomeDashboardScreen(
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            profile?.permBankName ?: "Dedicated Funding Account",
+                            profile?.permBankName ?: "Permanent Virtual Account",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = profile?.permAccountNumber ?: "Tap to generate",
+                            text = profile?.permAccountNumber?.takeIf { it.isNotBlank() } ?: "Not created yet",
                             fontFamily = JetBrainsMonoFontFamily,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
+                        if (!state.permanentAccountError.isNullOrBlank()) {
+                            Text(
+                                text = state.permanentAccountError,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StatusFailed
+                            )
+                        }
                     }
                     if (!profile?.permAccountNumber.isNullOrBlank()) {
                         OutlinedButton(
@@ -562,8 +575,22 @@ fun HomeDashboardScreen(
                             Text("Copy", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
                         }
                     } else {
-                        TextButton(onClick = onNavigateDynamicAccount) {
-                            Text("Generate")
+                        Button(
+                            onClick = { showCreatePermDialog = true },
+                            enabled = !state.isCreatingPermanentAccount,
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("create_perm_account_btn")
+                        ) {
+                            if (state.isCreatingPermanentAccount) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            } else {
+                                Text("Create", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
                 }
@@ -695,19 +722,82 @@ fun HomeDashboardScreen(
 
     if (state.showFundSheet) {
         FundWalletBottomSheet(
-            permBank = profile?.permBankName ?: "Wema Bank",
-            permAcct = profile?.permAccountNumber ?: "Not generated yet",
+            permBank = profile?.permBankName ?: "Permanent Virtual Account",
+            permAcct = profile?.permAccountNumber?.takeIf { it.isNotBlank() } ?: "Not created yet",
+            hasPermAcct = !profile?.permAccountNumber.isNullOrBlank(),
+            isCreatingPerm = state.isCreatingPermanentAccount,
             onDismiss = onDismissFundSheet,
             onCopyAcct = {
                 if (!profile?.permAccountNumber.isNullOrBlank()) {
                     copyText(context, "Account Number", profile?.permAccountNumber.orEmpty())
                 }
             },
+            onCreatePerm = {
+                onDismissFundSheet()
+                showCreatePermDialog = true
+            },
             onOpenDynamic = {
                 onDismissFundSheet()
                 onNavigateDynamicAccount()
             },
             onInstantTopUpPreview = { amt -> onCreditWalletPreview(amt, "Instant Transfer") }
+        )
+    }
+
+    if (showCreatePermDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!state.isCreatingPermanentAccount) showCreatePermDialog = false
+            },
+            title = { Text("Create Permanent Account") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Create a dedicated virtual bank account linked to your Dr Data wallet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = ninInput,
+                        onValueChange = { ninInput = it.filter(Char::isDigit).take(11) },
+                        label = { Text("NIN (Optional, 11 digits)") },
+                        placeholder = { Text("Only if required by your bank") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("perm_nin_input"),
+                        shape = RoundedCornerShape(12.dp),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
+                        )
+                    )
+                    if (!state.permanentAccountError.isNullOrBlank()) {
+                        Text(
+                            state.permanentAccountError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = StatusFailed
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onCreatePermanentAccount(ninInput.ifBlank { null })
+                        showCreatePermDialog = false
+                    },
+                    enabled = !state.isCreatingPermanentAccount,
+                    modifier = Modifier.testTag("confirm_create_perm_btn")
+                ) {
+                    Text("Create Account")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showCreatePermDialog = false },
+                    enabled = !state.isCreatingPermanentAccount
+                ) {
+                    Text("Cancel")
+                }
+            }
         )
     }
 }
@@ -910,8 +1000,11 @@ fun TransactionRowCard(
 private fun FundWalletBottomSheet(
     permBank: String,
     permAcct: String,
+    hasPermAcct: Boolean,
+    isCreatingPerm: Boolean,
     onDismiss: () -> Unit,
     onCopyAcct: () -> Unit,
+    onCreatePerm: () -> Unit,
     onOpenDynamic: () -> Unit,
     onInstantTopUpPreview: (Double) -> Unit
 ) {
@@ -933,8 +1026,8 @@ private fun FundWalletBottomSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column {
-                        Text("Dedicated Bank Account ($permBank)", style = MaterialTheme.typography.labelSmall)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(permBank, style = MaterialTheme.typography.labelSmall)
                         Text(
                             permAcct,
                             fontFamily = JetBrainsMonoFontFamily,
@@ -942,8 +1035,19 @@ private fun FundWalletBottomSheet(
                             fontWeight = FontWeight.Bold
                         )
                     }
-                    IconButton(onClick = onCopyAcct) {
-                        Icon(Icons.Filled.ContentCopy, contentDescription = "Copy account number")
+                    if (hasPermAcct) {
+                        IconButton(onClick = onCopyAcct) {
+                            Icon(Icons.Filled.ContentCopy, contentDescription = "Copy account number")
+                        }
+                    } else {
+                        Button(
+                            onClick = onCreatePerm,
+                            enabled = !isCreatingPerm,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.testTag("sheet_create_perm_btn")
+                        ) {
+                            Text("Create")
+                        }
                     }
                 }
             }

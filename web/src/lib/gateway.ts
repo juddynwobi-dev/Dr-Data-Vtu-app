@@ -235,3 +235,90 @@ export interface GatewayAuthResponse {
   msg?: string;
   message?: string;
 }
+
+export interface VirtualAccountResult {
+  bankName: string;
+  accountNumber: string;
+  accountName: string;
+  expiresAt?: string;
+  errorMessage?: string;
+}
+
+export function parseVirtualAccountResponse(
+  rawData: unknown,
+  fallbackName: string,
+  isDynamic: boolean,
+): VirtualAccountResult {
+  if (!rawData || typeof rawData !== 'object') {
+    return {
+      bankName: '',
+      accountNumber: '',
+      accountName: fallbackName,
+      errorMessage: 'Empty or invalid response from server.',
+    };
+  }
+  const root = Array.isArray(rawData) ? (rawData[0] as Record<string, unknown> | undefined) : (rawData as Record<string, unknown>);
+  if (!root || typeof root !== 'object') {
+    return {
+      bankName: '',
+      accountNumber: '',
+      accountName: fallbackName,
+      errorMessage: 'Empty or invalid response from server.',
+    };
+  }
+
+  const statusVal = typeof root.status === 'string' ? root.status.toLowerCase() : '';
+  const explicitErr =
+    typeof root.error === 'string' && root.error.trim()
+      ? root.error.trim()
+      : statusVal === 'error' || statusVal === 'failed' || root.success === false
+        ? (typeof root.message === 'string' && root.message.trim() ? root.message.trim() : 'Account creation failed.')
+        : undefined;
+  if (explicitErr) {
+    return { bankName: '', accountNumber: '', accountName: fallbackName, errorMessage: explicitErr };
+  }
+
+  const candidates: Record<string, unknown>[] = [root];
+  for (const key of ['data', 'account', 'virtual_account', 'result']) {
+    const nested = root[key];
+    if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+      const obj = nested as Record<string, unknown>;
+      candidates.push(obj);
+      for (const inner of ['account', 'virtual_account', 'meta']) {
+        const sub = obj[inner];
+        if (sub && typeof sub === 'object' && !Array.isArray(sub)) {
+          candidates.push(sub as Record<string, unknown>);
+        }
+      }
+    }
+  }
+
+  const pick = (...keys: string[]): string | undefined => {
+    for (const obj of candidates) {
+      for (const k of keys) {
+        const v = obj[k];
+        if (typeof v === 'string' && v.trim() && v.trim().toLowerCase() !== 'null') {
+          return v.trim();
+        }
+        if (typeof v === 'number' && Number.isFinite(v)) {
+          return String(v);
+        }
+      }
+    }
+    return undefined;
+  };
+
+  const accountNumber = pick('account_number', 'accountNumber', 'nuban', 'virtual_account_number', 'virtualAccountNumber') ?? '';
+  const bankName = isDynamic
+    ? 'Flutter MFB'
+    : (pick('bank_name', 'bankName', 'bank') ?? 'Dedicated Virtual Account');
+  const accountName = isDynamic
+    ? 'wallet top up'
+    : (pick('account_name', 'accountName', 'account_holder_name', 'customer_name') ?? fallbackName);
+  const expiresAt = pick('expires_at', 'expiresAt', 'expiry_date', 'expiryDate', 'expiration');
+  const errorMessage = accountNumber
+    ? undefined
+    : pick('message', 'msg', 'detail', 'response_message') ?? 'The server did not return an account number.';
+
+  return { bankName, accountNumber, accountName, expiresAt, errorMessage };
+}

@@ -406,9 +406,9 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                         permBankName = perm?.bankName ?: current.permBankName,
                         permAccountNumber = perm?.accountNumber ?: current.permAccountNumber,
                         permAccountName = perm?.accountName ?: current.permAccountName,
-                        dynamicBankName = dyn?.bankName ?: current.dynamicBankName,
+                        dynamicBankName = if (dyn != null || !current.dynamicAccountNumber.isNullOrBlank()) "Flutter MFB" else current.dynamicBankName,
                         dynamicAccountNumber = dyn?.accountNumber ?: current.dynamicAccountNumber,
-                        dynamicAccountName = dyn?.accountName ?: current.dynamicAccountName,
+                        dynamicAccountName = if (dyn != null || !current.dynamicAccountNumber.isNullOrBlank()) "wallet top up" else current.dynamicAccountName,
                         dynamicExpiresAt = dyn?.expiresAt ?: current.dynamicExpiresAt
                     )
                 )
@@ -829,38 +829,180 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun generateDynamicAccount(amount: Double) {
+    fun createPermanentAccount(ninInput: String? = null) {
         val profile = _uiState.value.profile ?: return
-        if (amount < 100.0) {
-            _uiState.update { it.copy(errorMessage = "Enter at least ₦100 to generate a dynamic funding account.") }
+        val cleanNin = ninInput?.filter(Char::isDigit).orEmpty()
+        if (cleanNin.isNotEmpty() && cleanNin.length != 11) {
+            _uiState.update {
+                it.copy(
+                    permanentAccountError = "NIN must be exactly 11 digits.",
+                    errorMessage = "NIN must be exactly 11 digits."
+                )
+            }
             return
         }
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            if (SupabaseService.isLiveConfigured) {
-                SupabaseService.invokeCreateDynamicAccount(amount)
-            } else {
-                delay(450)
-            }
-            val acctNumber = "90${(10000000..99999999).random()}"
-            val updated = profile.copy(
-                dynamicBankName = "Moniepoint MFB (One-Time)",
-                dynamicAccountNumber = acctNumber,
-                dynamicAccountName = "Dr Data Checkout / ${profile.fullName}",
-                dynamicExpiresAt = "Expires in 30 minutes",
-                updatedAt = System.currentTimeMillis()
-            )
-            withContext(Dispatchers.IO) { activeDb?.userProfileDao()?.upsertProfile(updated) }
-            pushNotification(
-                "Dynamic Account Ready",
-                "Transfer ${PhoneUtils.formatNaira(amount)} to $acctNumber (Moniepoint MFB)."
-            )
             _uiState.update {
                 it.copy(
-                    isLoading = false,
-                    profile = updated,
-                    statusBanner = "One-time account $acctNumber generated."
+                    isCreatingPermanentAccount = true,
+                    permanentAccountError = null,
+                    errorMessage = null
                 )
+            }
+            val res = SupabaseService.invokeCreatePermanentAccount(
+                email = profile.email,
+                fullName = profile.fullName,
+                phone = profile.phone,
+                nin = cleanNin.ifBlank { null }
+            )
+            res.onFailure { err ->
+                val msg = err.message ?: "Could not create permanent account."
+                _uiState.update {
+                    it.copy(
+                        isCreatingPermanentAccount = false,
+                        permanentAccountError = msg,
+                        errorMessage = msg
+                    )
+                }
+            }.onSuccess { raw ->
+                val parsed = SupabaseService.parseVirtualAccountResponse(
+                    raw = raw,
+                    fallbackName = "Dr Data / ${profile.fullName}",
+                    isDynamic = false
+                )
+                if (parsed.accountNumber.isNotBlank()) {
+                    val updated = profile.copy(
+                        permBankName = parsed.bankName,
+                        permAccountNumber = parsed.accountNumber,
+                        permAccountName = parsed.accountName,
+                        ninVerified = profile.ninVerified || cleanNin.length == 11,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                    withContext(Dispatchers.IO) { activeDb?.userProfileDao()?.upsertProfile(updated) }
+                    pushNotification(
+                        "Permanent Account Ready",
+                        "Your dedicated account ${parsed.accountNumber} (${parsed.bankName}) is ready."
+                    )
+                    _uiState.update {
+                        it.copy(
+                            isCreatingPermanentAccount = false,
+                            permanentAccountError = null,
+                            profile = updated,
+                            statusBanner = "Permanent account ${parsed.accountNumber} created."
+                        )
+                    }
+                } else {
+                    // Check if the Edge Function persisted the account in virtual_accounts
+                    val remotePerm = SupabaseService.fetchVirtualAccounts(profile.id)
+                        .getOrNull()
+                        ?.firstOrNull { it.accountType.equals("permanent", true) && it.accountNumber.isNotBlank() }
+                    if (remotePerm != null) {
+                        val updated = profile.copy(
+                            permBankName = remotePerm.bankName.ifBlank { "Dedicated Virtual Account" },
+                            permAccountNumber = remotePerm.accountNumber,
+                            permAccountName = remotePerm.accountName.ifBlank { "Dr Data / ${profile.fullName}" },
+                            updatedAt = System.currentTimeMillis()
+                        )
+                        withContext(Dispatchers.IO) { activeDb?.userProfileDao()?.upsertProfile(updated) }
+                        pushNotification(
+                            "Permanent Account Ready",
+                            "Your dedicated account ${remotePerm.accountNumber} is ready."
+                        )
+                        _uiState.update {
+                            it.copy(
+                                isCreatingPermanentAccount = false,
+                                permanentAccountError = null,
+                                profile = updated,
+                                statusBanner = "Permanent account ${remotePerm.accountNumber} created."
+                            )
+                        }
+                    } else {
+                        val msg = parsed.errorMessage ?: "Server did not return a permanent account number."
+                        _uiState.update {
+                            it.copy(
+                                isCreatingPermanentAccount = false,
+                                permanentAccountError = msg,
+                                errorMessage = msg
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun generateDynamicAccount(amount: Double) {
+        val profile = _uiState.value.profile ?: return
+        if (amount < 100.0) {
+            val msg = "Enter at least ₦100 to generate a dynamic funding account."
+            _uiState.update { it.copy(dynamicAccountError = msg, errorMessage = msg) }
+            return
+        }
+        if (profile.email.isBlank()) {
+            val msg = "Your profile email is missing. Please sign in again."
+            _uiState.update { it.copy(dynamicAccountError = msg, errorMessage = msg) }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isCreatingDynamicAccount = true,
+                    dynamicAccountError = null,
+                    errorMessage = null
+                )
+            }
+            val res = SupabaseService.invokeCreateDynamicAccount(
+                email = profile.email,
+                amount = amount,
+                name = profile.fullName,
+                phone = profile.phone
+            )
+            res.onFailure { err ->
+                val msg = err.message ?: "Could not create dynamic account."
+                _uiState.update {
+                    it.copy(
+                        isCreatingDynamicAccount = false,
+                        dynamicAccountError = msg,
+                        errorMessage = msg
+                    )
+                }
+            }.onSuccess { raw ->
+                val parsed = SupabaseService.parseVirtualAccountResponse(
+                    raw = raw,
+                    fallbackName = "wallet top up",
+                    isDynamic = true
+                )
+                if (parsed.accountNumber.isNotBlank()) {
+                    val updated = profile.copy(
+                        dynamicBankName = "Flutter MFB",
+                        dynamicAccountNumber = parsed.accountNumber,
+                        dynamicAccountName = "wallet top up",
+                        dynamicExpiresAt = parsed.expiresAt ?: "Expires in 30 minutes",
+                        updatedAt = System.currentTimeMillis()
+                    )
+                    withContext(Dispatchers.IO) { activeDb?.userProfileDao()?.upsertProfile(updated) }
+                    pushNotification(
+                        "Dynamic Account Ready",
+                        "Transfer ${PhoneUtils.formatNaira(amount)} to ${parsed.accountNumber} (Flutter MFB)."
+                    )
+                    _uiState.update {
+                        it.copy(
+                            isCreatingDynamicAccount = false,
+                            dynamicAccountError = null,
+                            profile = updated,
+                            statusBanner = "One-time account ${parsed.accountNumber} generated."
+                        )
+                    }
+                } else {
+                    val msg = parsed.errorMessage ?: "Server did not return a dynamic account number."
+                    _uiState.update {
+                        it.copy(
+                            isCreatingDynamicAccount = false,
+                            dynamicAccountError = msg,
+                            errorMessage = msg
+                        )
+                    }
+                }
             }
         }
     }
@@ -1354,8 +1496,17 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
     fun deleteAccount() {
         val profile = _uiState.value.profile ?: return
         viewModelScope.launch {
-            if (SupabaseService.isLiveConfigured) {
-                SupabaseService.deleteUserAccount()
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            val result = SupabaseService.deleteUserAccount()
+            if (result.isFailure) {
+                val msg = result.exceptionOrNull()?.message ?: "Could not delete account."
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = msg
+                    )
+                }
+                return@launch
             }
             secureStorage.clearPin(profile.id)
             secureStorage.clearSession()
@@ -1368,10 +1519,13 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             activeDb = null
             _uiState.update {
                 it.copy(
+                    isLoading = false,
                     stage = AppStage.AUTH,
+                    authMode = AuthMode.LOGIN,
                     profile = null,
                     transactions = emptyList(),
-                    infoMessage = "Account deleted and local data wiped."
+                    errorMessage = null,
+                    infoMessage = "Account deleted successfully."
                 )
             }
         }

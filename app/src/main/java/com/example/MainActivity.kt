@@ -206,7 +206,8 @@ private fun DrDataRoot(viewModel: DrDataViewModel) {
                                     onNavigateForum = { navController.navigate(RouteDevForum) },
                                     onNavigateNotifications = { navController.navigate(RouteNotifications) },
                                     onNavigateHistory = { navController.navigate(RouteHistory) },
-                                    onOpenReceipt = viewModel::openReceipt
+                                    onOpenReceipt = viewModel::openReceipt,
+                                    onCreatePermanentAccount = viewModel::createPermanentAccount
                                 )
                             }
                             composable<RouteAirtime> {
@@ -290,6 +291,7 @@ private fun DrDataRoot(viewModel: DrDataViewModel) {
                                     state = state,
                                     onBack = { navController.popBackStack() },
                                     onGenerate = viewModel::generateDynamicAccount,
+                                    onCreatePermanentAccount = viewModel::createPermanentAccount,
                                     onCreditPreview = viewModel::creditWalletPreview
                                 )
                             }

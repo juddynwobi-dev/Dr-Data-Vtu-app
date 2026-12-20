@@ -34,10 +34,12 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -68,18 +70,20 @@ fun DynamicAccountScreen(
     state: DrDataUiState,
     onBack: () -> Unit,
     onGenerate: (Double) -> Unit,
+    onCreatePermanentAccount: (String?) -> Unit,
     onCreditPreview: (Double, String) -> Unit
 ) {
     val context = LocalContext.current
     val profile = state.profile
     var amountText by remember { mutableStateOf("5000") }
+    var ninText by remember { mutableStateOf("") }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        item { SubScreenHeader("Dynamic Account", "Generate a one-time funding bank account", onBack) }
+        item { SubScreenHeader("Virtual Accounts", "Create a permanent account or generate a one-time funding account", onBack) }
 
         item {
             Card(
@@ -88,6 +92,104 @@ fun DynamicAccountScreen(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Permanent Virtual Account",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (!profile?.permAccountNumber.isNullOrBlank()) {
+                        Text(
+                            profile?.permBankName.orEmpty(),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                profile?.permAccountNumber.orEmpty(),
+                                style = MaterialTheme.typography.headlineMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            OutlinedButton(
+                                onClick = { copyText(context, "Permanent Account", profile?.permAccountNumber.orEmpty()) },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.testTag("copy_perm_acct_dynamic_btn")
+                            ) {
+                                Icon(Icons.Filled.ContentCopy, contentDescription = "Copy permanent account", modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Copy")
+                            }
+                        }
+                        if (!profile?.permAccountName.isNullOrBlank()) {
+                            Text(
+                                profile?.permAccountName.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        Text(
+                            "Create your dedicated permanent bank account for instant wallet transfers anytime.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedTextField(
+                            value = ninText,
+                            onValueChange = { ninText = it.filter(Char::isDigit).take(11) },
+                            label = { Text("NIN (Optional, 11 digits)") },
+                            placeholder = { Text("Only if required by your bank") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("dynamic_perm_nin_input"),
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        if (!state.permanentAccountError.isNullOrBlank()) {
+                            Text(
+                                state.permanentAccountError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        Button(
+                            onClick = { onCreatePermanentAccount(ninText.ifBlank { null }) },
+                            enabled = !state.isCreatingPermanentAccount,
+                            modifier = Modifier.fillMaxWidth().height(50.dp).testTag("create_perm_account_screen_btn"),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            if (state.isCreatingPermanentAccount) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("Creating Permanent Account...")
+                            } else {
+                                Icon(Icons.Filled.AccountBalance, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Create Permanent Account")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "One-Time Dynamic Account",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
                     OutlinedTextField(
                         value = amountText,
                         onValueChange = { amountText = it.filter(Char::isDigit) },
@@ -97,15 +199,32 @@ fun DynamicAccountScreen(
                         modifier = Modifier.fillMaxWidth().testTag("dynamic_amount_input"),
                         shape = RoundedCornerShape(14.dp)
                     )
+                    if (!state.dynamicAccountError.isNullOrBlank()) {
+                        Text(
+                            state.dynamicAccountError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
                     Button(
                         onClick = { onGenerate(amountText.toDoubleOrNull() ?: 0.0) },
-                        enabled = !state.isLoading,
+                        enabled = !state.isCreatingDynamicAccount,
                         modifier = Modifier.fillMaxWidth().height(50.dp).testTag("generate_dynamic_btn"),
                         shape = RoundedCornerShape(14.dp)
                     ) {
-                        Icon(Icons.Filled.AccountBalance, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Generate One-Time Account")
+                        if (state.isCreatingDynamicAccount) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Generating Account...")
+                        } else {
+                            Icon(Icons.Filled.AccountBalance, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Generate One-Time Account")
+                        }
                     }
                 }
             }
@@ -120,7 +239,7 @@ fun DynamicAccountScreen(
                 ) {
                     Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            profile?.dynamicBankName.orEmpty(),
+                            "Flutter MFB",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             fontWeight = FontWeight.SemiBold
@@ -146,7 +265,7 @@ fun DynamicAccountScreen(
                             }
                         }
                         Text(
-                            "${profile?.dynamicAccountName.orEmpty()} • ${profile?.dynamicExpiresAt ?: "30 mins"}",
+                            "wallet top up • ${profile?.dynamicExpiresAt ?: "30 mins"}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer
                         )

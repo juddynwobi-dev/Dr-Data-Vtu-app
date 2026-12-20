@@ -78,6 +78,15 @@ data class RemoteVirtualAccount(
     @SerialName("expires_at") val expiresAt: String? = null
 )
 
+data class VirtualAccountResult(
+    val bankName: String,
+    val accountNumber: String,
+    val accountName: String,
+    val expiresAt: String? = null,
+    val reference: String? = null,
+    val errorMessage: String? = null
+)
+
 data class GatewayResponse(
     val code: Int,
     val body: String
@@ -588,28 +597,155 @@ object SupabaseService {
         resp.body
     }
 
-    suspend fun invokeCreatePermanentAccount(): Result<String> = runCatching {
+    suspend fun invokeCreatePermanentAccount(
+        email: String? = null,
+        fullName: String? = null,
+        phone: String? = null,
+        nin: String? = null
+    ): Result<String> = runCatching {
         val resp = gw(
             path = EdgeFunctions.CREATE_PERMANENT_ACCOUNT,
             method = "POST",
-            body = buildJsonObject {}
+            body = buildJsonObject {
+                if (!email.isNullOrBlank()) put("email", email.trim())
+                if (!fullName.isNullOrBlank()) {
+                    put("full_name", fullName.trim())
+                    put("name", fullName.trim())
+                }
+                if (!phone.isNullOrBlank()) put("phone", phone.trim())
+                if (!nin.isNullOrBlank()) put("nin", nin.filter(Char::isDigit))
+            }
         )
         if (!resp.isSuccessful) {
-            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Could not create virtual account."))
+            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Could not create permanent account."))
         }
         resp.body
     }
 
-    suspend fun invokeCreateDynamicAccount(amount: Double): Result<String> = runCatching {
+    suspend fun invokeCreateDynamicAccount(
+        email: String,
+        amount: Double,
+        name: String? = null,
+        phone: String? = null
+    ): Result<String> = runCatching {
         val resp = gw(
             path = EdgeFunctions.CREATE_DYNAMIC_ACCOUNT,
             method = "POST",
-            body = buildJsonObject { put("amount", amount) }
+            body = buildJsonObject {
+                put("email", email.trim())
+                put("amount", amount)
+                if (!name.isNullOrBlank()) put("name", name.trim())
+                if (!phone.isNullOrBlank()) put("phone", phone.trim())
+            }
         )
         if (!resp.isSuccessful) {
             throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Could not create dynamic account."))
         }
         resp.body
+    }
+
+    fun parseVirtualAccountResponse(
+        raw: String,
+        fallbackName: String,
+        isDynamic: Boolean
+    ): VirtualAccountResult {
+        val root = parseJsonObject(raw)
+        if (root == null) {
+            return VirtualAccountResult(
+                bankName = "",
+                accountNumber = "",
+                accountName = fallbackName,
+                errorMessage = "Empty or invalid response from server."
+            )
+        }
+
+        val statusVal = root["status"]?.jsonPrimitive?.contentOrNull?.lowercase()
+        val successVal = root["success"]?.jsonPrimitive?.booleanOrNull
+        val explicitErr = root["error"]?.jsonPrimitive?.contentOrNull
+            ?: if (statusVal == "error" || statusVal == "failed" || successVal == false) {
+                root["message"]?.jsonPrimitive?.contentOrNull ?: "Account creation failed."
+            } else {
+                null
+            }
+        if (!explicitErr.isNullOrBlank()) {
+            return VirtualAccountResult(
+                bankName = "",
+                accountNumber = "",
+                accountName = fallbackName,
+                errorMessage = explicitErr
+            )
+        }
+
+        val candidates = buildList {
+            add(root)
+            (root["data"] as? JsonObject)?.let { d ->
+                add(d)
+                (d["account"] as? JsonObject)?.let(::add)
+                (d["virtual_account"] as? JsonObject)?.let(::add)
+                (d["meta"] as? JsonObject)?.let(::add)
+            }
+            (root["account"] as? JsonObject)?.let(::add)
+            (root["virtual_account"] as? JsonObject)?.let(::add)
+            (root["result"] as? JsonObject)?.let(::add)
+        }
+
+        fun pick(vararg keys: String): String? {
+            for (obj in candidates) {
+                for (k in keys) {
+                    val v = obj[k]?.jsonPrimitive?.contentOrNull?.trim()
+                    if (!v.isNullOrBlank() && !v.equals("null", ignoreCase = true)) {
+                        return v
+                    }
+                }
+            }
+            return null
+        }
+
+        val acctNumber = pick(
+            "account_number",
+            "accountNumber",
+            "nuban",
+            "virtual_account_number",
+            "virtualAccountNumber"
+        ).orEmpty()
+        val bankName = if (isDynamic) {
+            "Flutter MFB"
+        } else {
+            pick("bank_name", "bankName", "bank") ?: "Dedicated Virtual Account"
+        }
+        val acctName = if (isDynamic) {
+            "wallet top up"
+        } else {
+            pick(
+                "account_name",
+                "accountName",
+                "account_holder_name",
+                "customer_name"
+            ) ?: fallbackName
+        }
+        val expiresAt = pick(
+            "expires_at",
+            "expiresAt",
+            "expiry_date",
+            "expiryDate",
+            "expiration"
+        )
+        val reference = pick("tx_ref", "reference", "order_ref", "flw_ref")
+        val serverMsg = if (acctNumber.isBlank()) {
+            pick("message", "msg", "detail", "response_message")
+                ?: "The server did not return an account number."
+        } else {
+            null
+        }
+
+        return VirtualAccountResult(
+            bankName = bankName,
+            accountNumber = acctNumber,
+            accountName = acctName,
+            expiresAt = expiresAt,
+            reference = reference,
+            errorMessage = serverMsg
+        )
     }
 
     suspend fun invokeGenerateApiKey(): Result<String> = runCatching {

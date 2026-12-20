@@ -38,6 +38,7 @@ import {
   clearSessionTokens,
   EDGE_FUNCTIONS,
   gw,
+  parseVirtualAccountResponse,
   setSessionTokens,
   type GatewayAuthResponse,
   type GatewayUser,
@@ -117,6 +118,10 @@ export function App() {
     name: string;
     expires: string;
   } | null>(null);
+  const [isCreatingPermanent, setIsCreatingPermanent] = useState(false);
+  const [permanentError, setPermanentError] = useState<string | null>(null);
+  const [isCreatingDynamic, setIsCreatingDynamic] = useState(false);
+  const [dynamicError, setDynamicError] = useState<string | null>(null);
   const [apiKey, setApiKey] = useState('');
   const [webhookUrl, setWebhookUrl] = useState('');
   const [dailyCalls, setDailyCalls] = useState(0);
@@ -383,6 +388,90 @@ export function App() {
     setDailyCalls((c) => c + 1);
     setActiveReceipt(tx);
     showToast(`${p.title} successful`);
+  };
+
+  const handleCreatePermanentAccount = async (nin?: string) => {
+    if (!user) return;
+    const cleanNin = (nin ?? '').replace(/\D/g, '');
+    if (cleanNin && cleanNin.length !== 11) {
+      setPermanentError('NIN must be exactly 11 digits.');
+      showToast('NIN must be exactly 11 digits.');
+      return;
+    }
+    setIsCreatingPermanent(true);
+    setPermanentError(null);
+    const body: Record<string, string> = {
+      email: user.email,
+      full_name: user.fullName,
+      name: user.fullName,
+    };
+    if (user.phone) body.phone = user.phone;
+    if (cleanNin) body.nin = cleanNin;
+
+    const res = await gw(EDGE_FUNCTIONS.createPermanentAccount, { method: 'POST', body });
+    if (!res.ok) {
+      const msg = res.error ?? 'Could not create permanent account.';
+      setIsCreatingPermanent(false);
+      setPermanentError(msg);
+      showToast(msg);
+      return;
+    }
+    const parsed = parseVirtualAccountResponse(res.data, `Dr Data / ${user.fullName}`, false);
+    if (parsed.accountNumber) {
+      setUser({ ...user, permAccountNumber: parsed.accountNumber, permBankName: parsed.bankName });
+      setIsCreatingPermanent(false);
+      setPermanentError(null);
+      showToast(`Permanent account created: ${parsed.accountNumber}`);
+      return;
+    }
+    const msg = parsed.errorMessage ?? 'Server did not return a permanent account number.';
+    setIsCreatingPermanent(false);
+    setPermanentError(msg);
+    showToast(msg);
+  };
+
+  const handleGenerateDynamicAccount = async (amt: number) => {
+    if (!user) return;
+    if (!Number.isFinite(amt) || amt < 100) {
+      const msg = 'Enter at least ₦100 to generate a dynamic funding account.';
+      setDynamicError(msg);
+      showToast(msg);
+      return;
+    }
+    setIsCreatingDynamic(true);
+    setDynamicError(null);
+    const body: Record<string, unknown> = {
+      email: user.email,
+      amount: amt,
+      name: user.fullName,
+    };
+    if (user.phone) body.phone = user.phone;
+
+    const res = await gw(EDGE_FUNCTIONS.createDynamicAccount, { method: 'POST', body });
+    if (!res.ok) {
+      const msg = res.error ?? 'Could not generate dynamic account.';
+      setIsCreatingDynamic(false);
+      setDynamicError(msg);
+      showToast(msg);
+      return;
+    }
+    const parsed = parseVirtualAccountResponse(res.data, 'wallet top up', true);
+    if (parsed.accountNumber) {
+      setDynamicAccount({
+        bank: 'Flutter MFB',
+        number: parsed.accountNumber,
+        name: 'wallet top up',
+        expires: parsed.expiresAt ?? 'Expires in 30 mins',
+      });
+      setIsCreatingDynamic(false);
+      setDynamicError(null);
+      showToast(`Generated account ${parsed.accountNumber} for ${formatNaira(amt)}`);
+      return;
+    }
+    const msg = parsed.errorMessage ?? 'Server did not return a dynamic account number.';
+    setIsCreatingDynamic(false);
+    setDynamicError(msg);
+    showToast(msg);
   };
 
   const creditWallet = (amount: number) => {
@@ -841,37 +930,41 @@ export function App() {
 
                 <div className="rounded-3xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-6 flex flex-col justify-between gap-3">
                   <div className="text-xs font-semibold text-brand">Permanent Virtual Account</div>
-                  <div className="text-2xl font-extrabold font-mono">{user.permAccountNumber}</div>
+                  <div className="text-2xl font-extrabold font-mono">
+                    {user.permAccountNumber && user.permAccountNumber !== '—' ? user.permAccountNumber : 'Not created yet'}
+                  </div>
                   <div className="text-xs text-slate-500">
                     {user.permBankName} • Dr Data / {user.fullName}
                   </div>
+                  {permanentError && (
+                    <div className="text-xs font-medium text-red-600 dark:text-red-400">{permanentError}</div>
+                  )}
                   <div className="flex gap-2">
+                    {user.permAccountNumber && user.permAccountNumber !== '—' ? (
+                      <button
+                        onClick={() => {
+                          navigator.clipboard?.writeText(user.permAccountNumber);
+                          showToast('Permanent account copied');
+                        }}
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 dark:border-navy-outline py-2 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-navy-card"
+                      >
+                        <Copy className="w-3.5 h-3.5" /> Copy
+                      </button>
+                    ) : (
+                      <button
+                        disabled={isCreatingPermanent}
+                        onClick={() => handleCreatePermanentAccount()}
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-brand text-white py-2 text-xs font-semibold hover:opacity-90 disabled:opacity-60"
+                      >
+                        <Building2 className="w-3.5 h-3.5" />
+                        {isCreatingPermanent ? 'Creating...' : 'Create Permanent Account'}
+                      </button>
+                    )}
                     <button
-                      onClick={() => {
-                        navigator.clipboard?.writeText(user.permAccountNumber);
-                        showToast('Permanent account copied');
-                      }}
-                      className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 dark:border-navy-outline py-2 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-navy-card"
+                      onClick={() => setPage('dynamic')}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 dark:border-navy-outline px-3 py-2 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-navy-card"
                     >
-                      <Copy className="w-3.5 h-3.5" /> Copy
-                    </button>
-                    <button
-                      onClick={async () => {
-                        const res = await gw<{ account_number?: string; bank_name?: string }>(
-                          EDGE_FUNCTIONS.createPermanentAccount,
-                          { method: 'POST', body: {} },
-                        );
-                        if (!res.ok) return showToast(res.error ?? 'Could not create permanent account.');
-                        const num = res.data?.account_number;
-                        const bank = res.data?.bank_name;
-                        if (num) {
-                          setUser({ ...user, permAccountNumber: num, permBankName: bank ?? user.permBankName });
-                        }
-                        showToast(num ? `Permanent account ready: ${num}` : 'Permanent account requested');
-                      }}
-                      className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-brand text-white py-2 text-xs font-semibold hover:opacity-90"
-                    >
-                      <Building2 className="w-3.5 h-3.5" /> Generate
+                      Manage
                     </button>
                   </div>
                 </div>
@@ -966,22 +1059,22 @@ export function App() {
           )}
           {page === 'dynamic' && user && (
             <DynamicAccountView
+              permanentAccount={
+                user.permAccountNumber && user.permAccountNumber !== '—'
+                  ? {
+                      bank: user.permBankName,
+                      number: user.permAccountNumber,
+                      name: `Dr Data / ${user.fullName}`,
+                    }
+                  : null
+              }
               dynamicAccount={dynamicAccount}
-              onGenerate={async (amt) => {
-                const res = await gw<{ account_number?: string; bank_name?: string; account_name?: string; expires_at?: string }>(
-                  EDGE_FUNCTIONS.createDynamicAccount,
-                  { method: 'POST', body: { amount: amt } },
-                );
-                if (!res.ok) return showToast(res.error ?? 'Could not generate dynamic account.');
-                const num = res.data?.account_number ?? 'Pending';
-                setDynamicAccount({
-                  bank: res.data?.bank_name ?? 'Dynamic Account',
-                  number: num,
-                  name: res.data?.account_name ?? `Dr Data Checkout / ${user.fullName}`,
-                  expires: res.data?.expires_at ?? 'Expires in 30 mins',
-                });
-                showToast(`Generated account ${num} for ${formatNaira(amt)}`);
-              }}
+              isCreatingPermanent={isCreatingPermanent}
+              permanentError={permanentError}
+              isCreatingDynamic={isCreatingDynamic}
+              dynamicError={dynamicError}
+              onCreatePermanent={handleCreatePermanentAccount}
+              onGenerate={handleGenerateDynamicAccount}
               onPreviewCredit={creditWallet}
               onToast={showToast}
             />

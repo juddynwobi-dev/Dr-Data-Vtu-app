@@ -108,7 +108,11 @@ data class DrDataUiState(
     val emailChangeNewVerified: Boolean = false,
     val emailChangeError: String? = null,
     val emailChangeInfo: String? = null,
-    val emailChangeCountdownNonce: Int = 0
+    val emailChangeCountdownNonce: Int = 0,
+    val isCreatingPermanentAccount: Boolean = false,
+    val permanentAccountError: String? = null,
+    val isCreatingDynamicAccount: Boolean = false,
+    val dynamicAccountError: String? = null
 ) {
     val unreadNotificationsCount: Int
         get() = notifications.count { !it.isRead }
