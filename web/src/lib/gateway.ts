@@ -21,6 +21,13 @@ export const EDGE_FUNCTION_URLS = {
   gsubzVtuServices: `${FUNCTIONS_BASE}/Gsubz-VTU-Services`,
 } as const;
 
+export const OFFLINE_MESSAGE =
+  'No internet connection. Please check your network connection and try again.';
+
+export function isOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
+
 export interface GwOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
@@ -31,6 +38,8 @@ export interface GwOptions {
   rawBody?: BodyInit;
   contentType?: string;
   skipRefresh?: boolean;
+  /** Skip the offline network banner check (used exclusively for Delete Account). */
+  skipOfflineCheck?: boolean;
 }
 
 export interface GwResponse<T = unknown> {
@@ -89,6 +98,9 @@ function extractError(rawText: string, status: number, isOtp = false): string {
   }
   if (status === 429 || lower.includes('rate')) {
     return 'Too many attempts. Please wait a moment and try again.';
+  }
+  if (lower.includes('supabase')) {
+    return 'Service temporarily unavailable. Please try again later.';
   }
   if (msg) return msg;
   if (status === 401) return 'Your session expired. Please sign in again.';
@@ -172,11 +184,34 @@ export async function gw<T = unknown>(
     fetchBody = JSON.stringify(options.body);
   }
 
-  const response = await fetch(url.toString(), {
-    method,
-    headers,
-    body: method === 'GET' || method === 'DELETE' ? undefined : fetchBody,
-  });
+  if (!options.skipOfflineCheck && isOffline()) {
+    return {
+      ok: false,
+      status: 0,
+      data: null,
+      rawText: '',
+      error: OFFLINE_MESSAGE,
+    };
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(url.toString(), {
+      method,
+      headers,
+      body: method === 'GET' || method === 'DELETE' ? undefined : fetchBody,
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      data: null,
+      rawText: '',
+      error: options.skipOfflineCheck
+        ? (err instanceof Error ? err.message : 'Request failed.')
+        : OFFLINE_MESSAGE,
+    };
+  }
 
   const isAuthTokenEndpoint = normalizedPath.startsWith('/auth/v1/token');
   if (
@@ -310,10 +345,10 @@ export function parseVirtualAccountResponse(
 
   const accountNumber = pick('account_number', 'accountNumber', 'nuban', 'virtual_account_number', 'virtualAccountNumber') ?? '';
   const bankName = isDynamic
-    ? 'Flutter MFB'
+    ? 'Flutterwave MFB'
     : (pick('bank_name', 'bankName', 'bank') ?? 'Dedicated Virtual Account');
   const accountName = isDynamic
-    ? 'wallet top up'
+    ? 'Wallet topup'
     : (pick('account_name', 'accountName', 'account_holder_name', 'customer_name') ?? fallbackName);
   const expiresAt = pick('expires_at', 'expiresAt', 'expiry_date', 'expiryDate', 'expiration');
   const errorMessage = accountNumber

@@ -7,6 +7,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.DataPlan
+import com.example.core.NetworkUtils
 import com.example.core.NotificationHelper
 import com.example.core.PhoneUtils
 import com.example.core.ProviderCatalog
@@ -180,12 +181,32 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(activeForumCategory = category) }
     }
 
+    private fun requireOnline(onOffline: ((String) -> Unit)? = null): Boolean {
+        if (NetworkUtils.isOnline(getApplication())) return true
+        val msg = NetworkUtils.OFFLINE_MESSAGE
+        if (onOffline != null) {
+            onOffline(msg)
+        } else {
+            _uiState.update { it.copy(isLoading = false, errorMessage = msg) }
+        }
+        return false
+    }
+
+    private fun friendlyFailure(err: Throwable?, fallback: String): String {
+        return if (NetworkUtils.isNetworkException(err)) {
+            NetworkUtils.OFFLINE_MESSAGE
+        } else {
+            err?.message ?: fallback
+        }
+    }
+
     fun login(email: String, password: String) {
         val cleanEmail = email.trim()
         if (!cleanEmail.contains("@") || password.length < 6) {
             _uiState.update { it.copy(errorMessage = "Enter a valid email and password (min 6 characters).") }
             return
         }
+        if (!requireOnline()) return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
             val res = SupabaseService.signIn(cleanEmail, password)
@@ -202,7 +223,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 hydrateOrCreateProfile(uid, userEmail, userName, userPhone)
                 refreshRemoteData(uid)
             }.onFailure { err ->
-                _uiState.update { it.copy(isLoading = false, errorMessage = err.message ?: "Login failed.") }
+                _uiState.update { it.copy(isLoading = false, errorMessage = friendlyFailure(err, "Login failed.")) }
             }
         }
     }
@@ -229,6 +250,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 return
             }
         }
+        if (!requireOnline()) return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
             val res = SupabaseService.signUp(cleanName, normalizedPhone, cleanEmail, password)
@@ -255,7 +277,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                     hydrateOrCreateProfile(uid, cleanEmail, cleanName, normalizedPhone)
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(isLoading = false, errorMessage = err.message ?: "Sign up failed.") }
+                _uiState.update { it.copy(isLoading = false, errorMessage = friendlyFailure(err, "Sign up failed.")) }
             }
         }
     }
@@ -267,6 +289,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { it.copy(errorMessage = "Enter a 6 to 10 digit code.") }
             return
         }
+        if (!requireOnline()) return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
             SupabaseService.verifyOtp(type = "signup", email = email, token = cleanCode)
@@ -295,7 +318,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 .onFailure { err ->
                     _uiState.update {
-                        it.copy(isLoading = false, errorMessage = err.message ?: "That code is incorrect or expired.")
+                        it.copy(isLoading = false, errorMessage = friendlyFailure(err, "That code is incorrect or expired."))
                     }
                 }
         }
@@ -304,6 +327,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
     fun resendSignUpOtp() {
         val email = _uiState.value.pendingOtpEmail
         if (email.isBlank()) return
+        if (!requireOnline()) return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
             SupabaseService.resendOtp(type = "signup", email = email)
@@ -317,7 +341,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
                 .onFailure { err ->
-                    _uiState.update { it.copy(isLoading = false, errorMessage = err.message ?: "Could not resend code.") }
+                    _uiState.update { it.copy(isLoading = false, errorMessage = friendlyFailure(err, "Could not resend code.")) }
                 }
         }
     }
@@ -406,9 +430,9 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                         permBankName = perm?.bankName ?: current.permBankName,
                         permAccountNumber = perm?.accountNumber ?: current.permAccountNumber,
                         permAccountName = perm?.accountName ?: current.permAccountName,
-                        dynamicBankName = if (dyn != null || !current.dynamicAccountNumber.isNullOrBlank()) "Flutter MFB" else current.dynamicBankName,
+                        dynamicBankName = if (dyn != null || !current.dynamicAccountNumber.isNullOrBlank()) "Flutterwave MFB" else current.dynamicBankName,
                         dynamicAccountNumber = dyn?.accountNumber ?: current.dynamicAccountNumber,
-                        dynamicAccountName = if (dyn != null || !current.dynamicAccountNumber.isNullOrBlank()) "wallet top up" else current.dynamicAccountName,
+                        dynamicAccountName = if (dyn != null || !current.dynamicAccountNumber.isNullOrBlank()) "Wallet topup" else current.dynamicAccountName,
                         dynamicExpiresAt = dyn?.expiresAt ?: current.dynamicExpiresAt
                     )
                 )
@@ -443,10 +467,15 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { it.copy(errorMessage = "Enter a valid email address.") }
             return
         }
+        if (!requireOnline()) return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
             // Always show the same neutral message regardless of response, then open the OTP screen.
-            SupabaseService.requestPasswordResetOtp(clean)
+            val res = SupabaseService.requestPasswordResetOtp(clean)
+            if (NetworkUtils.isNetworkException(res.exceptionOrNull())) {
+                _uiState.update { it.copy(isLoading = false, errorMessage = NetworkUtils.OFFLINE_MESSAGE) }
+                return@launch
+            }
             recoveryAccessToken = null
             recoveryRefreshToken = null
             _uiState.update {
@@ -464,9 +493,14 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
     fun resendRecoveryOtp() {
         val email = _uiState.value.pendingOtpEmail
         if (email.isBlank()) return
+        if (!requireOnline()) return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
-            SupabaseService.requestPasswordResetOtp(email)
+            val res = SupabaseService.requestPasswordResetOtp(email)
+            if (NetworkUtils.isNetworkException(res.exceptionOrNull())) {
+                _uiState.update { it.copy(isLoading = false, errorMessage = NetworkUtils.OFFLINE_MESSAGE) }
+                return@launch
+            }
             _uiState.update {
                 it.copy(
                     isLoading = false,
@@ -484,6 +518,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { it.copy(errorMessage = "Enter a 6 to 10 digit code.") }
             return
         }
+        if (!requireOnline()) return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
             SupabaseService.verifyOtp(type = "recovery", email = email, token = cleanCode)
@@ -507,7 +542,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 .onFailure { err ->
                     _uiState.update {
-                        it.copy(isLoading = false, errorMessage = err.message ?: "That code is incorrect or expired.")
+                        it.copy(isLoading = false, errorMessage = friendlyFailure(err, "That code is incorrect or expired."))
                     }
                 }
         }
@@ -530,6 +565,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             }
             return
         }
+        if (!requireOnline()) return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
             SupabaseService.updatePassword(newPassword = newPassword, bearerTokenOverride = recAccess)
@@ -551,7 +587,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                     refreshRemoteData(uid)
                 }
                 .onFailure { err ->
-                    _uiState.update { it.copy(isLoading = false, errorMessage = err.message ?: "Could not update password.") }
+                    _uiState.update { it.copy(isLoading = false, errorMessage = friendlyFailure(err, "Could not update password.")) }
                 }
         }
     }
@@ -565,6 +601,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { it.copy(errorMessage = "Passwords do not match.") }
             return
         }
+        if (!requireOnline()) return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
             SupabaseService.updatePassword(newPassword = newPassword)
@@ -576,7 +613,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 .onFailure { err ->
                     _uiState.update {
-                        it.copy(isLoading = false, errorMessage = err.message ?: "Could not update password.")
+                        it.copy(isLoading = false, errorMessage = friendlyFailure(err, "Could not update password."))
                     }
                 }
         }
@@ -662,6 +699,12 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun syncLivePrices(silent: Boolean = false) {
+        if (!NetworkUtils.isOnline(getApplication())) {
+            if (!silent) {
+                _uiState.update { it.copy(isSyncingPrices = false, errorMessage = NetworkUtils.OFFLINE_MESSAGE) }
+            }
+            return
+        }
         viewModelScope.launch {
             _uiState.update { it.copy(isSyncingPrices = true) }
             if (SupabaseService.isLiveConfigured) {
@@ -687,9 +730,11 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                             }
                         }
                     }
-                }.onFailure {
+                }.onFailure { err ->
                     if (!silent) {
-                        _uiState.update { it.copy(errorMessage = "Could not reach vtu_prices; using cached catalog.") }
+                        _uiState.update {
+                            it.copy(errorMessage = friendlyFailure(err, "Could not refresh data prices; using saved catalog."))
+                        }
                     }
                 }
             } else {
@@ -731,6 +776,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
+        if (!requireOnline()) return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             val reference = "DRD-${System.currentTimeMillis()}-${(100..999).random()}"
@@ -756,7 +802,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                     _uiState.update {
                         it.copy(
                             isLoading = false,
-                            errorMessage = edgeResult.exceptionOrNull()?.message ?: "Order failed."
+                            errorMessage = friendlyFailure(edgeResult.exceptionOrNull(), "Order failed.")
                         )
                     }
                     return@launch
@@ -841,6 +887,16 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             }
             return
         }
+        if (!requireOnline { msg ->
+                _uiState.update {
+                    it.copy(
+                        isCreatingPermanentAccount = false,
+                        permanentAccountError = msg,
+                        errorMessage = msg
+                    )
+                }
+            }
+        ) return
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
@@ -856,7 +912,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 nin = cleanNin.ifBlank { null }
             )
             res.onFailure { err ->
-                val msg = err.message ?: "Could not create permanent account."
+                val msg = friendlyFailure(err, "Could not create permanent account.")
                 _uiState.update {
                     it.copy(
                         isCreatingPermanentAccount = false,
@@ -943,6 +999,16 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { it.copy(dynamicAccountError = msg, errorMessage = msg) }
             return
         }
+        if (!requireOnline { msg ->
+                _uiState.update {
+                    it.copy(
+                        isCreatingDynamicAccount = false,
+                        dynamicAccountError = msg,
+                        errorMessage = msg
+                    )
+                }
+            }
+        ) return
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
@@ -958,7 +1024,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 phone = profile.phone
             )
             res.onFailure { err ->
-                val msg = err.message ?: "Could not create dynamic account."
+                val msg = friendlyFailure(err, "Could not create dynamic account.")
                 _uiState.update {
                     it.copy(
                         isCreatingDynamicAccount = false,
@@ -969,21 +1035,21 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             }.onSuccess { raw ->
                 val parsed = SupabaseService.parseVirtualAccountResponse(
                     raw = raw,
-                    fallbackName = "wallet top up",
+                    fallbackName = "Wallet topup",
                     isDynamic = true
                 )
                 if (parsed.accountNumber.isNotBlank()) {
                     val updated = profile.copy(
-                        dynamicBankName = "Flutter MFB",
+                        dynamicBankName = "Flutterwave MFB",
                         dynamicAccountNumber = parsed.accountNumber,
-                        dynamicAccountName = "wallet top up",
+                        dynamicAccountName = "Wallet topup",
                         dynamicExpiresAt = parsed.expiresAt ?: "Expires in 30 minutes",
                         updatedAt = System.currentTimeMillis()
                     )
                     withContext(Dispatchers.IO) { activeDb?.userProfileDao()?.upsertProfile(updated) }
                     pushNotification(
                         "Dynamic Account Ready",
-                        "Transfer ${PhoneUtils.formatNaira(amount)} to ${parsed.accountNumber} (Flutter MFB)."
+                        "Transfer ${PhoneUtils.formatNaira(amount)} to ${parsed.accountNumber} (Flutterwave MFB)."
                     )
                     _uiState.update {
                         it.copy(
@@ -1110,13 +1176,22 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { it.copy(isLoading = false, errorMessage = "Unable to process selected image.") }
                 return@launch
             }
-            val savedUrl = if (SupabaseService.isLiveConfigured) {
-                SupabaseService.uploadAvatarJpeg(profile.id, jpegBytes).getOrNull() ?: uri.toString()
+            val isUpdate = !profile.avatarUrl.isNullOrBlank()
+            val filesDir = getApplication<Application>().filesDir
+            val localFile = withContext(Dispatchers.IO) {
+                filesDir.listFiles { _, name ->
+                    name.startsWith("avatar_${profile.id}") && name.endsWith(".jpg")
+                }?.forEach { it.delete() }
+                val outFile = java.io.File(filesDir, "avatar_${profile.id}_${System.currentTimeMillis()}.jpg")
+                outFile.writeBytes(jpegBytes)
+                outFile
+            }
+            val localPath = Uri.fromFile(localFile).toString()
+            val savedUrl = if (SupabaseService.isLiveConfigured && NetworkUtils.isOnline(getApplication())) {
+                val uploaded = SupabaseService.uploadAvatarJpeg(profile.id, jpegBytes).getOrNull()
+                if (!uploaded.isNullOrBlank()) "$uploaded?t=${System.currentTimeMillis()}" else localPath
             } else {
-                // Save resized JPEG locally inside app cache for preview persistence
-                val outFile = java.io.File(getApplication<Application>().filesDir, "avatar_${profile.id}.jpg")
-                withContext(Dispatchers.IO) { outFile.writeBytes(jpegBytes) }
-                "file://${outFile.absolutePath}"
+                localPath
             }
             val updated = profile.copy(avatarUrl = savedUrl, updatedAt = System.currentTimeMillis())
             withContext(Dispatchers.IO) { activeDb?.userProfileDao()?.upsertProfile(updated) }
@@ -1124,7 +1199,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(
                     isLoading = false,
                     profile = updated,
-                    statusBanner = "Profile picture updated."
+                    statusBanner = if (isUpdate) "Profile picture updated." else "Profile picture added."
                 )
             }
         }
@@ -1138,19 +1213,24 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
         }
         val profile = _uiState.value.profile ?: return
         viewModelScope.launch {
-            if (SupabaseService.isLiveConfigured) {
+            if (SupabaseService.isLiveConfigured && NetworkUtils.isOnline(getApplication())) {
                 SupabaseService.setAvatarUrl(clean)
             }
             val updated = profile.copy(avatarUrl = clean, updatedAt = System.currentTimeMillis())
             withContext(Dispatchers.IO) { activeDb?.userProfileDao()?.upsertProfile(updated) }
-            _uiState.update { it.copy(profile = updated, statusBanner = "Profile picture URL saved.") }
+            _uiState.update { it.copy(profile = updated, statusBanner = "Profile picture updated.") }
         }
     }
 
     fun removeAvatar() {
         val profile = _uiState.value.profile ?: return
         viewModelScope.launch {
-            if (SupabaseService.isLiveConfigured) {
+            withContext(Dispatchers.IO) {
+                getApplication<Application>().filesDir.listFiles { _, name ->
+                    name.startsWith("avatar_${profile.id}") && name.endsWith(".jpg")
+                }?.forEach { it.delete() }
+            }
+            if (SupabaseService.isLiveConfigured && NetworkUtils.isOnline(getApplication())) {
                 SupabaseService.removeAvatar()
             }
             val updated = profile.copy(avatarUrl = null, updatedAt = System.currentTimeMillis())
@@ -1170,6 +1250,10 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { it.copy(emailChangeError = "Enter a different email address.") }
             return
         }
+        if (!requireOnline { msg ->
+                _uiState.update { it.copy(isLoading = false, emailChangeError = msg, errorMessage = msg) }
+            }
+        ) return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, emailChangeError = null, emailChangeInfo = null) }
             SupabaseService.requestEmailChange(clean)
@@ -1196,7 +1280,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 .onFailure { err ->
                     _uiState.update {
-                        it.copy(isLoading = false, emailChangeError = err.message ?: "Could not start email change.")
+                        it.copy(isLoading = false, emailChangeError = friendlyFailure(err, "Could not start email change."))
                     }
                 }
         }
@@ -1228,6 +1312,10 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
+        if (!requireOnline { msg ->
+                _uiState.update { it.copy(isLoading = false, emailChangeError = msg) }
+            }
+        ) return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, emailChangeError = null, emailChangeInfo = null) }
 
@@ -1237,10 +1325,15 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             if (state.emailChangeRequiresBoth && !oldDone) {
                 val rOld = SupabaseService.verifyOtp(type = "email_change", email = oldEmail, token = cleanOldCode)
                 if (rOld.isFailure) {
+                    val err = rOld.exceptionOrNull()
                     _uiState.update {
                         it.copy(
                             isLoading = false,
-                            emailChangeError = "Old email code: ${rOld.exceptionOrNull()?.message ?: "Incorrect or expired code."}"
+                            emailChangeError = if (NetworkUtils.isNetworkException(err)) {
+                                NetworkUtils.OFFLINE_MESSAGE
+                            } else {
+                                "Old email code: ${err?.message ?: "Incorrect or expired code."}"
+                            }
                         )
                     }
                     return@launch
@@ -1255,7 +1348,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                         it.copy(
                             isLoading = false,
                             emailChangeOldVerified = oldDone,
-                            emailChangeError = rNew.exceptionOrNull()?.message ?: "Incorrect or expired code."
+                            emailChangeError = friendlyFailure(rNew.exceptionOrNull(), "Incorrect or expired code.")
                         )
                     }
                     return@launch
@@ -1294,6 +1387,10 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
     fun resendEmailChangeOtp() {
         val newEmail = _uiState.value.pendingNewEmail
         if (newEmail.isBlank()) return
+        if (!requireOnline { msg ->
+                _uiState.update { it.copy(isLoading = false, emailChangeError = msg) }
+            }
+        ) return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, emailChangeError = null, emailChangeInfo = null) }
             SupabaseService.resendOtp(type = "email_change", email = newEmail)
@@ -1308,7 +1405,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 .onFailure { err ->
                     _uiState.update {
-                        it.copy(isLoading = false, emailChangeError = err.message ?: "Could not resend code.")
+                        it.copy(isLoading = false, emailChangeError = friendlyFailure(err, "Could not resend code."))
                     }
                 }
         }
@@ -1350,17 +1447,23 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
 
     fun generateApiKey() {
         val profile = _uiState.value.profile ?: return
+        if (!requireOnline()) return
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true) }
-            val newKey = if (SupabaseService.isLiveConfigured) {
-                val res = SupabaseService.invokeGenerateApiKey().getOrNull()
-                if (!res.isNullOrBlank() && res.contains("drd_")) {
-                    Regex("drd_[a-zA-Z0-9_]+").find(res)?.value ?: "drd_live_${UUID.randomUUID().toString().replace("-", "").take(28)}"
-                } else {
-                    "drd_live_${UUID.randomUUID().toString().replace("-", "").take(28)}"
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            val result = SupabaseService.invokeGenerateApiKey()
+            if (result.isFailure) {
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = friendlyFailure(result.exceptionOrNull(), "Could not generate API key.")
+                    )
                 }
+                return@launch
+            }
+            val raw = result.getOrNull().orEmpty()
+            val newKey = if (raw.contains("drd_")) {
+                Regex("drd_[a-zA-Z0-9_]+").find(raw)?.value ?: "drd_live_${UUID.randomUUID().toString().replace("-", "").take(28)}"
             } else {
-                delay(300)
                 "drd_live_${UUID.randomUUID().toString().replace("-", "").take(28)}"
             }
             secureStorage.saveDeveloperApiKey(profile.id, newKey)

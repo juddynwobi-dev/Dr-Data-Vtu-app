@@ -52,24 +52,50 @@ fun ProviderBadge(
     selected: Boolean = false
 ) {
     val info = ProviderCatalog.badgeFor(code)
-    Box(
-        modifier = Modifier
-            .size(size)
-            .clip(RoundedCornerShape(12.dp))
-            .background(info.bgColor)
-            .then(
-                if (selected) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
-                else Modifier
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = info.shortLabel,
-            color = info.fgColor,
-            fontWeight = FontWeight.Bold,
-            fontSize = if (info.shortLabel.length <= 3) 12.sp else 9.5.sp,
-            maxLines = 1
-        )
+    val shape = RoundedCornerShape(12.dp)
+    if (info.logoRes != null) {
+        Box(
+            modifier = Modifier
+                .size(size)
+                .clip(shape)
+                .background(Color.White)
+                .border(
+                    width = if (selected) 2.dp else 1.dp,
+                    color = if (selected) MaterialTheme.colorScheme.primary else Color(0xFFE2E8F0),
+                    shape = shape
+                )
+                .padding(2.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                painter = painterResource(info.logoRes),
+                contentDescription = "${info.name} logo",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .size(size)
+                    .clip(RoundedCornerShape(10.dp))
+            )
+        }
+    } else {
+        Box(
+            modifier = Modifier
+                .size(size)
+                .clip(shape)
+                .background(info.bgColor)
+                .then(
+                    if (selected) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, shape)
+                    else Modifier
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = info.shortLabel,
+                color = info.fgColor,
+                fontWeight = FontWeight.Bold,
+                fontSize = if (info.shortLabel.length <= 3) 12.sp else 9.5.sp,
+                maxLines = 1
+            )
+        }
     }
 }
 
@@ -80,17 +106,29 @@ fun NetworkDetectedPill(network: String?) {
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
-            .background(info.bgColor.copy(alpha = 0.18f))
-            .border(1.dp, info.bgColor.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
-            .padding(horizontal = 10.dp, vertical = 4.dp),
+            .background(info.bgColor.copy(alpha = 0.16f))
+            .border(1.dp, info.bgColor.copy(alpha = 0.50f), RoundedCornerShape(999.dp))
+            .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            modifier = Modifier
-                .size(8.dp)
-                .clip(CircleShape)
-                .background(info.bgColor)
-        )
+        if (info.logoRes != null) {
+            Image(
+                painter = painterResource(info.logoRes),
+                contentDescription = "${info.name} logo",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .size(16.dp)
+                    .clip(CircleShape)
+                    .background(Color.White)
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(info.bgColor)
+            )
+        }
         Spacer(Modifier.width(6.dp))
         Text(
             text = network,

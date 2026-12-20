@@ -46,7 +46,8 @@ fun PinConfirmDialog(
     biometricEnabled: Boolean,
     verifyPin: (String) -> Boolean,
     onConfirmed: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    providerCode: String? = null
 ) {
     val context = LocalContext.current
     var pin by remember { mutableStateOf("") }
@@ -76,7 +77,20 @@ fun PinConfirmDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (!providerCode.isNullOrBlank()) {
+                        ProviderBadge(code = providerCode, size = 40.dp)
+                    }
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
                 OutlinedTextField(
                     value = pin,
                     onValueChange = { next ->

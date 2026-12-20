@@ -17,12 +17,26 @@ export const ProviderBadge: React.FC<{ code: string; size?: 'sm' | 'md' | 'lg'; 
 }) => {
   const meta = badgeFor(code);
   const dim = size === 'sm' ? 'w-8 h-8 text-[10px]' : size === 'lg' ? 'w-12 h-12 text-xs' : 'w-10 h-10 text-[11px]';
+  const ring = active ? 'ring-2 ring-brand ring-offset-2 dark:ring-offset-navy-surface' : '';
+
+  if (meta.logoUrl) {
+    return (
+      <div
+        className={`${dim} rounded-xl bg-white border border-slate-200 p-0.5 flex items-center justify-center shrink-0 overflow-hidden select-none shadow-sm ${ring}`}
+      >
+        <img
+          src={meta.logoUrl}
+          alt={`${meta.name} logo`}
+          className="w-full h-full object-contain rounded-[8px]"
+        />
+      </div>
+    );
+  }
+
   return (
     <div
       style={{ backgroundColor: meta.bg, color: meta.fg }}
-      className={`${dim} rounded-xl font-bold flex items-center justify-center shrink-0 select-none ${
-        active ? 'ring-2 ring-brand ring-offset-2 dark:ring-offset-navy-surface' : ''
-      }`}
+      className={`${dim} rounded-xl font-bold flex items-center justify-center shrink-0 select-none ${ring}`}
     >
       {meta.shortLabel}
     </div>
@@ -34,7 +48,15 @@ export const NetworkPill: React.FC<{ network: string | null }> = ({ network }) =
   const meta = badgeFor(network);
   return (
     <span className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold border border-slate-200 dark:border-navy-outline bg-white dark:bg-navy-card">
-      <span className="w-2 h-2 rounded-full" style={{ backgroundColor: meta.bg }} />
+      {meta.logoUrl ? (
+        <img
+          src={meta.logoUrl}
+          alt={`${meta.name} logo`}
+          className="w-4 h-4 rounded-full object-contain bg-white border border-slate-200"
+        />
+      ) : (
+        <span className="w-2 h-2 rounded-full" style={{ backgroundColor: meta.bg }} />
+      )}
       {network}
     </span>
   );

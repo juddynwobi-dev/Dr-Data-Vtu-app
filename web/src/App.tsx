@@ -149,10 +149,18 @@ export function App() {
       resolvedEmail.split('@')[0] ||
       'Dr Data User';
     const resolvedPhone = u?.user_metadata?.phone || fallbackPhone;
+    const savedAvatar = (() => {
+      try {
+        return localStorage.getItem(`drdata_avatar_${resolvedEmail.toLowerCase()}`) || undefined;
+      } catch {
+        return undefined;
+      }
+    })();
     setUser({
       fullName: resolvedName,
       email: resolvedEmail,
       phone: resolvedPhone,
+      avatarUrl: savedAvatar,
       walletBalance: 0,
       cashbackBalance: 0,
       permAccountNumber: '—',
@@ -170,11 +178,15 @@ export function App() {
       const cleanEmail = email.trim();
       if (!cleanEmail.includes('@')) return showToast('Enter a valid email address.');
       setAuthLoading(true);
-      await gw('/auth/v1/recover', {
+      const res = await gw('/auth/v1/recover', {
         method: 'POST',
         body: { email: cleanEmail },
         accessToken: '',
       });
+      if (res.status === 0 && res.error) {
+        setAuthLoading(false);
+        return showToast(res.error);
+      }
       setAuthLoading(false);
       // Always show the same neutral confirmation regardless of response.
       setOtpEmail(cleanEmail);
@@ -323,12 +335,15 @@ export function App() {
   const handleResendRecoveryOtp = async () => {
     setOtpLoading(true);
     setOtpError(null);
-    await gw('/auth/v1/recover', {
+    const res = await gw('/auth/v1/recover', {
       method: 'POST',
       body: { email: otpEmail },
       accessToken: '',
     });
     setOtpLoading(false);
+    if (res.status === 0 && res.error) {
+      return setOtpError(res.error);
+    }
     setOtpNonce((n) => n + 1);
     setOtpInfo('If that email exists, we sent a code');
   };
@@ -455,12 +470,12 @@ export function App() {
       showToast(msg);
       return;
     }
-    const parsed = parseVirtualAccountResponse(res.data, 'wallet top up', true);
+    const parsed = parseVirtualAccountResponse(res.data, 'Wallet topup', true);
     if (parsed.accountNumber) {
       setDynamicAccount({
-        bank: 'Flutter MFB',
+        bank: 'Flutterwave MFB',
         number: parsed.accountNumber,
-        name: 'wallet top up',
+        name: 'Wallet topup',
         expires: parsed.expiresAt ?? 'Expires in 30 mins',
       });
       setIsCreatingDynamic(false);
@@ -885,6 +900,20 @@ export function App() {
             >
               <Bell className="w-4 h-4" />
             </button>
+            {user && (
+              <button
+                onClick={() => setPage('security')}
+                title="Profile & Security"
+                aria-label="Open profile and security"
+                className="w-8 h-8 rounded-full bg-brand-light dark:bg-brand-dark/50 text-brand flex items-center justify-center font-bold text-xs overflow-hidden border border-slate-200 dark:border-navy-outline"
+              >
+                {user.avatarUrl ? (
+                  <img src={user.avatarUrl} alt={user.fullName} className="w-full h-full object-cover" />
+                ) : (
+                  user.fullName.charAt(0).toUpperCase()
+                )}
+              </button>
+            )}
           </div>
         </header>
 
@@ -1040,7 +1069,7 @@ export function App() {
               defaultPhone={user.phone}
               onRefresh={async () => {
                 const res = await gw('/rest/v1/vtu_prices', { query: { select: '*' } });
-                showToast(res.ok ? 'Live vtu_prices catalog refreshed' : res.error ?? 'Could not refresh catalog');
+                showToast(res.ok ? 'Live prices refreshed' : res.error ?? 'Could not refresh catalog');
               }}
               verifyPin={verifyPin}
               onPurchase={executePurchase}
@@ -1168,16 +1197,43 @@ export function App() {
                 showToast('Transaction PIN updated');
               }}
               onUpdateAvatarUrl={(url) => {
-                if (!url.startsWith('https://')) return showToast('URL must start with https://');
+                const isData = url.startsWith('data:image/');
+                if (!isData && !url.startsWith('https://')) {
+                  return showToast('Choose an image file or enter an https:// URL.');
+                }
+                const hadAvatar = Boolean(user.avatarUrl);
+                try {
+                  localStorage.setItem(`drdata_avatar_${user.email.toLowerCase()}`, url);
+                } catch {
+                  // Ignore storage quota errors
+                }
                 setUser({ ...user, avatarUrl: url });
-                showToast('Profile picture updated');
+                showToast(hadAvatar ? 'Profile picture updated' : 'Profile picture added');
+              }}
+              onRemoveAvatar={() => {
+                try {
+                  localStorage.removeItem(`drdata_avatar_${user.email.toLowerCase()}`);
+                } catch {
+                  // Ignore storage errors
+                }
+                setUser({ ...user, avatarUrl: undefined });
+                showToast('Profile picture removed');
               }}
               onEmailUpdated={(confirmedEmail) => {
                 setUser({ ...user, email: confirmedEmail });
               }}
               onDeleteAccount={async () => {
-                const res = await gw(EDGE_FUNCTIONS.deleteUserAccount, { method: 'POST', body: {} });
+                const res = await gw(EDGE_FUNCTIONS.deleteUserAccount, {
+                  method: 'POST',
+                  body: {},
+                  skipOfflineCheck: true,
+                });
                 if (!res.ok) return showToast(res.error ?? 'Could not delete account.');
+                try {
+                  localStorage.removeItem(`drdata_avatar_${user.email.toLowerCase()}`);
+                } catch {
+                  // Ignore storage errors
+                }
                 clearSessionTokens();
                 setRecoveryAccessToken(null);
                 setRecoveryRefreshToken(null);

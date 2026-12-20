@@ -239,7 +239,7 @@ fun DynamicAccountScreen(
                 ) {
                     Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            "Flutter MFB",
+                            "Flutterwave MFB",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             fontWeight = FontWeight.SemiBold
@@ -265,7 +265,7 @@ fun DynamicAccountScreen(
                             }
                         }
                         Text(
-                            "wallet top up • ${profile?.dynamicExpiresAt ?: "30 mins"}",
+                            "Wallet topup • ${profile?.dynamicExpiresAt ?: "30 mins"}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer
                         )

@@ -1,6 +1,8 @@
 package com.example.core
 
+import androidx.annotation.DrawableRes
 import androidx.compose.ui.graphics.Color
+import com.example.R
 import com.example.ui.theme.AccentCyan
 import com.example.ui.theme.AccentGold
 import com.example.ui.theme.AccentPurple
@@ -16,7 +18,8 @@ data class ProviderBadgeInfo(
     val name: String,
     val shortLabel: String,
     val bgColor: Color,
-    val fgColor: Color
+    val fgColor: Color,
+    @DrawableRes val logoRes: Int? = null
 )
 
 data class DataPlan(
@@ -53,23 +56,23 @@ data class BankAppInfo(
 
 object ProviderCatalog {
     val telecoms = listOf(
-        ProviderBadgeInfo("MTN", "MTN Nigeria", "MTN", TelecomMtn, Color(0xFF1A1A1A)),
-        ProviderBadgeInfo("Airtel", "Airtel Nigeria", "airtel", TelecomAirtel, Color.White),
-        ProviderBadgeInfo("GLO", "Globacom", "GLO", TelecomGlo, Color.White),
-        ProviderBadgeInfo("9mobile", "9mobile", "9mob", Telecom9Mobile, Color.White)
+        ProviderBadgeInfo("MTN", "MTN Nigeria", "MTN", TelecomMtn, Color(0xFF1A1A1A), R.drawable.ic_provider_mtn),
+        ProviderBadgeInfo("Airtel", "Airtel Nigeria", "airtel", TelecomAirtel, Color.White, R.drawable.ic_provider_airtel),
+        ProviderBadgeInfo("GLO", "Globacom", "GLO", TelecomGlo, Color.White, R.drawable.ic_provider_glo),
+        ProviderBadgeInfo("9mobile", "9mobile", "9mob", Telecom9Mobile, Color.White, R.drawable.ic_provider_9mobile)
     )
 
     val discos = listOf(
-        ProviderBadgeInfo("AEDC", "Abuja Electric (AEDC)", "AEDC", Color(0xFF005B96), Color.White),
-        ProviderBadgeInfo("BEDC", "Benin Electric (BEDC)", "BEDC", Color(0xFF1D4ED8), Color.White),
-        ProviderBadgeInfo("EEDC", "Enugu Electric (EEDC)", "EEDC", Color(0xFF0D9488), Color.White),
-        ProviderBadgeInfo("EKEDC", "Eko Electric (EKEDC)", "EKEDC", Color(0xFFE11D48), Color.White),
-        ProviderBadgeInfo("IBEDC", "Ibadan Electric (IBEDC)", "IBEDC", Color(0xFF7C3AED), Color.White),
-        ProviderBadgeInfo("IKEDC", "Ikeja Electric (IKEDC)", "IKEDC", Color(0xFFEA580C), Color.White),
-        ProviderBadgeInfo("JED", "Jos Electric (JED)", "JED", Color(0xFF047857), Color.White),
-        ProviderBadgeInfo("KAEDCO", "Kaduna Electric (KAEDCO)", "KAED", Color(0xFFB45309), Color.White),
-        ProviderBadgeInfo("KEDCO", "Kano Electric (KEDCO)", "KEDCO", Color(0xFF4338CA), Color.White),
-        ProviderBadgeInfo("PHED", "Port Harcourt Electric (PHED)", "PHED", Color(0xFF0F766E), Color.White)
+        ProviderBadgeInfo("AEDC", "Abuja Electric (AEDC)", "AEDC", Color(0xFF005B96), Color.White, R.drawable.ic_provider_aedc),
+        ProviderBadgeInfo("BEDC", "Benin Electric (BEDC)", "BEDC", Color(0xFF1D4ED8), Color.White, R.drawable.ic_provider_bedc),
+        ProviderBadgeInfo("EEDC", "Enugu Electric (EEDC)", "EEDC", Color(0xFF0D9488), Color.White, R.drawable.ic_provider_eedc),
+        ProviderBadgeInfo("EKEDC", "Eko Electric (EKEDC)", "EKEDC", Color(0xFFE11D48), Color.White, R.drawable.ic_provider_ekedc),
+        ProviderBadgeInfo("IBEDC", "Ibadan Electric (IBEDC)", "IBEDC", Color(0xFF7C3AED), Color.White, R.drawable.ic_provider_ibedc),
+        ProviderBadgeInfo("IKEDC", "Ikeja Electric (IKEDC)", "IKEDC", Color(0xFFEA580C), Color.White, R.drawable.ic_provider_ikedc),
+        ProviderBadgeInfo("JED", "Jos Electric (JED)", "JED", Color(0xFF047857), Color.White, R.drawable.ic_provider_jed),
+        ProviderBadgeInfo("KAEDCO", "Kaduna Electric (KAEDCO)", "KAED", Color(0xFFB45309), Color.White, R.drawable.ic_provider_kaedco),
+        ProviderBadgeInfo("KEDCO", "Kano Electric (KEDCO)", "KEDCO", Color(0xFF4338CA), Color.White, R.drawable.ic_provider_kedco),
+        ProviderBadgeInfo("PHED", "Port Harcourt Electric (PHED)", "PHED", Color(0xFF0F766E), Color.White, R.drawable.ic_provider_phed)
     )
 
     val cableProviders = listOf(
@@ -80,10 +83,10 @@ object ProviderCatalog {
     )
 
     val examProviders = listOf(
-        ProviderBadgeInfo("WAEC", "WAEC Result Checker", "WAEC", Color(0xFF1E3A8A), Color.White),
-        ProviderBadgeInfo("NECO", "NECO Token", "NECO", Color(0xFF065F46), Color.White),
-        ProviderBadgeInfo("JAMB", "JAMB e-PIN", "JAMB", Color(0xFF991B1B), Color.White),
-        ProviderBadgeInfo("NABTEB", "NABTEB PIN", "NAB", Color(0xFF5B21B6), Color.White)
+        ProviderBadgeInfo("WAEC", "WAEC Result Checker", "WAEC", Color(0xFF1E3A8A), Color.White, R.drawable.ic_provider_waec),
+        ProviderBadgeInfo("NECO", "NECO Token", "NECO", Color(0xFF065F46), Color.White, R.drawable.ic_provider_neco),
+        ProviderBadgeInfo("JAMB", "JAMB e-PIN", "JAMB", Color(0xFF991B1B), Color.White, R.drawable.ic_provider_jamb),
+        ProviderBadgeInfo("NABTEB", "NABTEB PIN", "NAB", Color(0xFF5B21B6), Color.White, R.drawable.ic_provider_nabteb)
     )
 
     val nigerianBanks = listOf(

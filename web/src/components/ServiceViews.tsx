@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { EDGE_FUNCTION_URLS, gw, type GatewayUser } from '../lib/gateway';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { gw, type GatewayUser } from '../lib/gateway';
 import {
   Building2,
+  Camera,
   Copy,
   ExternalLink,
   Heart,
@@ -168,6 +169,7 @@ export const AirtimeView: React.FC<{
         <PinConfirmModal
           title="Confirm Airtime Purchase"
           subtitle={`${network} ${formatNaira(numericAmount)} to ${normalizeNigerianPhone(phone)}`}
+          providerCode={network}
           verifyPin={verifyPin}
           onClose={() => setConfirmOpen(false)}
           onConfirm={() => {
@@ -209,7 +211,7 @@ export const DataView: React.FC<{
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-2xl font-bold">Data Bundles</h2>
-          <p className="text-sm text-slate-500 dark:text-slate-400">Live vtu_prices sync with instant delivery</p>
+          <p className="text-sm text-slate-500 dark:text-slate-400">Live rates with instant delivery</p>
         </div>
         <button
           onClick={onRefresh}
@@ -298,6 +300,7 @@ export const DataView: React.FC<{
         <PinConfirmModal
           title="Confirm Data Bundle"
           subtitle={`${pendingPlan.network} ${pendingPlan.sizeLabel} • ${formatNaira(pendingPlan.price)} to ${normalizeNigerianPhone(phone)}`}
+          providerCode={pendingPlan.network}
           verifyPin={verifyPin}
           onClose={() => setPendingPlan(null)}
           onConfirm={() => {
@@ -564,6 +567,7 @@ export const BillsView: React.FC<{
         <PinConfirmModal
           title={`Confirm ${pending.title}`}
           subtitle={`${pending.provider} • ${pending.recipient} • ${formatNaira(pending.amount)}`}
+          providerCode={pending.provider}
           verifyPin={verifyPin}
           onClose={() => setPending(null)}
           onConfirm={() => {
@@ -705,10 +709,10 @@ export const DynamicAccountView: React.FC<{
         <div className="rounded-2xl bg-brand-light dark:bg-brand-dark/40 border border-brand/30 p-6 flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-1">
             <div className="text-xs font-semibold text-brand-dark dark:text-indigo-200">
-              Flutter MFB • {dynamicAccount.expires}
+              Flutterwave MFB • {dynamicAccount.expires}
             </div>
             <div className="text-3xl font-extrabold font-mono tracking-wide">{dynamicAccount.number}</div>
-            <div className="text-xs text-slate-600 dark:text-slate-300">wallet top up</div>
+            <div className="text-xs text-slate-600 dark:text-slate-300">Wallet topup</div>
           </div>
           <div className="flex gap-2">
             <button
@@ -896,8 +900,8 @@ export const DevForumView: React.FC<{
           <div className="text-2xl font-extrabold text-brand font-tabular">120/min</div>
         </div>
         <div className="rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-4">
-          <div className="text-xs text-slate-500">Edge Gateway</div>
-          <div className="text-lg font-bold">Gsubz-VTU-Services</div>
+          <div className="text-xs text-slate-500">API Status</div>
+          <div className="text-lg font-bold text-emerald-600 dark:text-emerald-400">Active</div>
         </div>
       </div>
 
@@ -948,22 +952,6 @@ export const DevForumView: React.FC<{
             Save Webhook
           </button>
         </form>
-        <div className="rounded-xl bg-slate-50 dark:bg-navy-card px-4 py-3 flex items-center gap-3">
-          <div className="flex-1 min-w-0">
-            <div className="text-[11px] font-semibold text-slate-500">Flutterwave Webhook Endpoint</div>
-            <div className="text-xs font-mono truncate">{EDGE_FUNCTION_URLS.flutterwaveWebhook}</div>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              navigator.clipboard?.writeText(EDGE_FUNCTION_URLS.flutterwaveWebhook);
-              onToast('Flutterwave webhook URL copied');
-            }}
-            className="rounded-lg border border-slate-300 dark:border-navy-outline px-3 py-1.5 text-xs font-semibold shrink-0"
-          >
-            Copy
-          </button>
-        </div>
       </div>
 
       <div className="rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-5 space-y-3">
@@ -1076,6 +1064,7 @@ export const SecurityView: React.FC<{
   onLockNow: () => void;
   onChangePin: (oldPin: string, newPin: string) => void;
   onUpdateAvatarUrl: (url: string) => void;
+  onRemoveAvatar: () => void;
   onEmailUpdated: (email: string) => void;
   onDeleteAccount: () => void;
   onLogout: () => void;
@@ -1087,12 +1076,49 @@ export const SecurityView: React.FC<{
   onLockNow,
   onChangePin,
   onUpdateAvatarUrl,
+  onRemoveAvatar,
   onEmailUpdated,
   onDeleteAccount,
   onLogout,
   onToast,
 }) => {
-  const [avatarUrl, setAvatarUrl] = useState(user.avatarUrl ?? '');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [avatarUrl, setAvatarUrl] = useState(
+    user.avatarUrl && user.avatarUrl.startsWith('https://') ? user.avatarUrl : '',
+  );
+
+  useEffect(() => {
+    setAvatarUrl(user.avatarUrl && user.avatarUrl.startsWith('https://') ? user.avatarUrl : '');
+  }, [user.avatarUrl]);
+
+  const handleAvatarFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      onToast('Please choose a valid image file.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 256;
+        const ratio = Math.min(maxDim / img.width, maxDim / img.height, 1);
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.width * ratio));
+        canvas.height = Math.max(1, Math.round(img.height * ratio));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return onToast('Could not process selected image.');
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+        onUpdateAvatarUrl(dataUrl);
+      };
+      img.onerror = () => onToast('Could not load selected image.');
+      if (typeof reader.result === 'string') img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  };
   const [oldPin, setOldPin] = useState('');
   const [newPin, setNewPin] = useState('');
   const [newPass, setNewPass] = useState('');
@@ -1237,25 +1263,64 @@ export const SecurityView: React.FC<{
     <div className="max-w-3xl space-y-6">
       <h2 className="text-2xl font-bold">Profile &amp; Security</h2>
 
-      <div className="rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-6 flex flex-wrap items-center gap-4">
-        <div className="w-16 h-16 rounded-full bg-brand-light dark:bg-brand-dark/50 text-brand flex items-center justify-center font-bold text-xl overflow-hidden">
-          {user.avatarUrl ? (
-            <img src={user.avatarUrl} alt={user.fullName} className="w-full h-full object-cover" />
-          ) : (
-            user.fullName.charAt(0).toUpperCase()
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={handleAvatarFile}
+      />
+
+      <div className="rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-6 space-y-4">
+        <div className="flex flex-wrap items-center gap-4">
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            title={user.avatarUrl ? 'Change profile picture' : 'Add profile picture'}
+            className="relative w-16 h-16 rounded-full bg-brand-light dark:bg-brand-dark/50 text-brand flex items-center justify-center font-bold text-xl overflow-hidden group shrink-0"
+          >
+            {user.avatarUrl ? (
+              <img src={user.avatarUrl} alt={user.fullName} className="w-full h-full object-cover" />
+            ) : (
+              user.fullName.charAt(0).toUpperCase()
+            )}
+            <span className="absolute inset-0 bg-black/35 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white transition">
+              <Camera className="w-5 h-5" />
+            </span>
+          </button>
+          <div className="flex-1 min-w-[200px]">
+            <div className="font-bold text-lg">{user.fullName}</div>
+            <div className="text-sm text-slate-500">{user.email}</div>
+            <div className="text-xs font-mono text-brand">{user.phone}</div>
+          </div>
+          <button
+            onClick={onLockNow}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-navy-outline px-4 py-2 text-xs font-semibold"
+          >
+            <Lock className="w-3.5 h-3.5" /> Lock App Now
+          </button>
+        </div>
+
+        <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-200 dark:border-navy-outline">
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-brand hover:bg-brand-dark text-white px-4 py-2 text-xs font-semibold"
+          >
+            <Camera className="w-3.5 h-3.5" />
+            {user.avatarUrl ? 'Change Photo' : 'Add Photo'}
+          </button>
+          {user.avatarUrl && (
+            <button
+              type="button"
+              onClick={onRemoveAvatar}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-red-300 dark:border-red-500/40 text-red-600 dark:text-red-400 px-4 py-2 text-xs font-semibold hover:bg-red-50 dark:hover:bg-red-950/30"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Remove Photo
+            </button>
           )}
         </div>
-        <div className="flex-1 min-w-[200px]">
-          <div className="font-bold text-lg">{user.fullName}</div>
-          <div className="text-sm text-slate-500">{user.email}</div>
-          <div className="text-xs font-mono text-brand">{user.phone}</div>
-        </div>
-        <button
-          onClick={onLockNow}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-navy-outline px-4 py-2 text-xs font-semibold"
-        >
-          <Lock className="w-3.5 h-3.5" /> Lock App Now
-        </button>
       </div>
 
       <form
@@ -1265,7 +1330,7 @@ export const SecurityView: React.FC<{
         }}
         className="rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-6 space-y-3"
       >
-        <h3 className="font-bold text-sm">Update Profile Picture (HTTPS URL)</h3>
+        <h3 className="font-bold text-sm">Or Set Profile Picture from URL</h3>
         <div className="flex gap-2">
           <input
             value={avatarUrl}

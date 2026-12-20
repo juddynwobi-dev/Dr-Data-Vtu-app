@@ -25,9 +25,9 @@ class VirtualAccountParserTest {
             {"bank_name":"Wema Bank","account_number":"0123456789","account_name":"Dr Data / Ada","expires_at":"2026-12-20 17:00"}
         """.trimIndent()
         val parsed = SupabaseService.parseVirtualAccountResponse(raw, "Fallback", isDynamic = true)
-        assertEquals("Flutter MFB", parsed.bankName)
+        assertEquals("Flutterwave MFB", parsed.bankName)
         assertEquals("0123456789", parsed.accountNumber)
-        assertEquals("wallet top up", parsed.accountName)
+        assertEquals("Wallet topup", parsed.accountName)
         assertEquals("2026-12-20 17:00", parsed.expiresAt)
         assertNull(parsed.errorMessage)
     }

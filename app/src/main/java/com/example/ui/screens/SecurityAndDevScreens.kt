@@ -85,7 +85,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.core.SupportInfo
-import com.example.data.remote.EdgeFunctions
 import com.example.ui.components.ChangePinDialog
 import com.example.ui.components.CustomerSupportCard
 import com.example.ui.components.copyText
@@ -141,56 +140,86 @@ fun SecurityProfileScreen(
 
         // Avatar & Profile Header
         item {
+            val hasAvatar = !profile?.avatarUrl.isNullOrBlank()
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
             ) {
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(68.dp)
-                            .clickable { showAvatarModal = true }
-                            .testTag("avatar_edit_trigger")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (!profile?.avatarUrl.isNullOrBlank()) {
-                            AsyncImage(
-                                model = profile?.avatarUrl,
-                                contentDescription = "Profile photo",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize().clip(CircleShape)
-                            )
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primaryContainer),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Filled.Person, contentDescription = null, modifier = Modifier.size(34.dp), tint = MaterialTheme.colorScheme.primary)
-                            }
-                        }
                         Box(
                             modifier = Modifier
-                                .size(24.dp)
-                                .align(Alignment.BottomEnd)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary),
-                            contentAlignment = Alignment.Center
+                                .size(68.dp)
+                                .clickable { showAvatarModal = true }
+                                .testTag("avatar_edit_trigger")
                         ) {
-                            Icon(Icons.Filled.CameraAlt, contentDescription = "Update profile picture", tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(14.dp))
+                            if (hasAvatar) {
+                                AsyncImage(
+                                    model = profile?.avatarUrl,
+                                    contentDescription = "Profile photo",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize().clip(CircleShape)
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primaryContainer),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Filled.Person, contentDescription = null, modifier = Modifier.size(34.dp), tint = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .align(Alignment.BottomEnd)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Filled.CameraAlt, contentDescription = if (hasAvatar) "Change profile picture" else "Add profile picture", tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(14.dp))
+                            }
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(profile?.fullName ?: "Dr Data User", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(profile?.email.orEmpty(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (!profile?.phone.isNullOrBlank()) {
+                                Text(profile?.phone.orEmpty(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            }
                         }
                     }
-                    Spacer(Modifier.width(14.dp))
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(profile?.fullName ?: "Dr Data User", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text(profile?.email.orEmpty(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (!profile?.phone.isNullOrBlank()) {
-                            Text(profile?.phone.orEmpty(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { showAvatarModal = true },
+                            modifier = Modifier.weight(1f).testTag("avatar_manage_btn")
+                        ) {
+                            Icon(Icons.Filled.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (hasAvatar) "Change Photo" else "Add Photo")
+                        }
+                        if (hasAvatar) {
+                            OutlinedButton(
+                                onClick = { onRemoveAvatar() },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                modifier = Modifier.testTag("avatar_remove_btn")
+                            ) {
+                                Icon(Icons.Filled.DeleteForever, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Remove")
+                            }
                         }
                     }
                 }
@@ -328,31 +357,69 @@ fun SecurityProfileScreen(
     }
 
     if (showAvatarModal) {
-        var urlInput by remember { mutableStateOf(profile?.avatarUrl.orEmpty()) }
+        val hasAvatar = !profile?.avatarUrl.isNullOrBlank()
+        var urlInput by remember {
+            mutableStateOf(
+                profile?.avatarUrl?.takeIf { it.startsWith("https://") }.orEmpty()
+            )
+        }
         AlertDialog(
             onDismissRequest = { showAvatarModal = false },
-            title = { Text("Update Profile Picture") },
+            title = { Text(if (hasAvatar) "Update Profile Picture" else "Add Profile Picture") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(84.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (hasAvatar) {
+                            AsyncImage(
+                                model = profile?.avatarUrl,
+                                contentDescription = "Current profile photo preview",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize().clip(CircleShape)
+                            )
+                        } else {
+                            Icon(
+                                Icons.Filled.Person,
+                                contentDescription = null,
+                                modifier = Modifier.size(42.dp),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
                     Button(
                         onClick = {
                             photoPicker.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                             )
                         },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().testTag("pick_avatar_photo_btn")
                     ) {
-                        Text("Pick Photo (Resized JPEG)")
+                        Icon(Icons.Filled.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (hasAvatar) "Change Photo from Gallery" else "Choose Photo from Gallery")
                     }
                     OutlinedTextField(
                         value = urlInput,
                         onValueChange = { urlInput = it },
                         label = { Text("Or HTTPS Image URL") },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().testTag("avatar_url_input")
                     )
-                    if (!profile?.avatarUrl.isNullOrBlank()) {
-                        TextButton(onClick = { onRemoveAvatar(); showAvatarModal = false }) {
+                    if (hasAvatar) {
+                        TextButton(
+                            onClick = { onRemoveAvatar(); showAvatarModal = false },
+                            modifier = Modifier.testTag("dialog_remove_avatar_btn")
+                        ) {
+                            Icon(Icons.Filled.DeleteForever, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
                             Text("Remove Picture", color = MaterialTheme.colorScheme.error)
                         }
                     }
@@ -360,7 +427,10 @@ fun SecurityProfileScreen(
             },
             dismissButton = { TextButton(onClick = { showAvatarModal = false }) { Text("Cancel") } },
             confirmButton = {
-                Button(onClick = { onUpdateAvatarUrl(urlInput); showAvatarModal = false }) { Text("Save URL") }
+                Button(
+                    enabled = urlInput.trim().startsWith("https://"),
+                    onClick = { onUpdateAvatarUrl(urlInput); showAvatarModal = false }
+                ) { Text("Save URL") }
             }
         )
     }
@@ -745,35 +815,6 @@ fun DevForumScreen(
                         modifier = Modifier.fillMaxWidth().testTag("webhook_url_input"),
                         shape = RoundedCornerShape(12.dp)
                     )
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    "Flutterwave Webhook Endpoint",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    EdgeFunctions.FLUTTERWAVE_WEBHOOK_URL,
-                                    fontFamily = FontFamily.Monospace,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    maxLines = 1
-                                )
-                            }
-                            IconButton(
-                                onClick = { copyText(context, "Flutterwave Webhook", EdgeFunctions.FLUTTERWAVE_WEBHOOK_URL) },
-                                modifier = Modifier.testTag("copy_flutterwave_webhook_btn")
-                            ) {
-                                Icon(Icons.Filled.ContentCopy, contentDescription = "Copy Flutterwave webhook URL", modifier = Modifier.size(18.dp))
-                            }
-                        }
-                    }
                 }
             }
         }

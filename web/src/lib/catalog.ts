@@ -4,6 +4,7 @@ export interface ProviderBadgeMeta {
   shortLabel: string;
   bg: string;
   fg: string;
+  logoUrl?: string;
 }
 
 export interface DataPlan {
@@ -66,23 +67,23 @@ export interface ForumTopic {
 }
 
 export const TELECOMS: ProviderBadgeMeta[] = [
-  { code: 'MTN', name: 'MTN Nigeria', shortLabel: 'MTN', bg: '#FFCC00', fg: '#1A1A1A' },
-  { code: 'Airtel', name: 'Airtel Nigeria', shortLabel: 'airtel', bg: '#E60000', fg: '#FFFFFF' },
-  { code: 'GLO', name: 'Globacom', shortLabel: 'GLO', bg: '#28A745', fg: '#FFFFFF' },
-  { code: '9mobile', name: '9mobile', shortLabel: '9mob', bg: '#006A4E', fg: '#FFFFFF' },
+  { code: 'MTN', name: 'MTN Nigeria', shortLabel: 'MTN', bg: '#FFCC00', fg: '#1A1A1A', logoUrl: '/assets/icons/ic_provider_mtn.png' },
+  { code: 'Airtel', name: 'Airtel Nigeria', shortLabel: 'airtel', bg: '#E60000', fg: '#FFFFFF', logoUrl: '/assets/icons/ic_provider_airtel.png' },
+  { code: 'GLO', name: 'Globacom', shortLabel: 'GLO', bg: '#28A745', fg: '#FFFFFF', logoUrl: '/assets/icons/ic_provider_glo.png' },
+  { code: '9mobile', name: '9mobile', shortLabel: '9mob', bg: '#006A4E', fg: '#FFFFFF', logoUrl: '/assets/icons/ic_provider_9mobile.png' },
 ];
 
 export const DISCOS: ProviderBadgeMeta[] = [
-  { code: 'AEDC', name: 'Abuja Electric', shortLabel: 'AEDC', bg: '#005B96', fg: '#FFFFFF' },
-  { code: 'BEDC', name: 'Benin Electric', shortLabel: 'BEDC', bg: '#1D4ED8', fg: '#FFFFFF' },
-  { code: 'EEDC', name: 'Enugu Electric', shortLabel: 'EEDC', bg: '#0D9488', fg: '#FFFFFF' },
-  { code: 'EKEDC', name: 'Eko Electric', shortLabel: 'EKEDC', bg: '#E11D48', fg: '#FFFFFF' },
-  { code: 'IBEDC', name: 'Ibadan Electric', shortLabel: 'IBEDC', bg: '#7C3AED', fg: '#FFFFFF' },
-  { code: 'IKEDC', name: 'Ikeja Electric', shortLabel: 'IKEDC', bg: '#EA580C', fg: '#FFFFFF' },
-  { code: 'JED', name: 'Jos Electric', shortLabel: 'JED', bg: '#047857', fg: '#FFFFFF' },
-  { code: 'KAEDCO', name: 'Kaduna Electric', shortLabel: 'KAED', bg: '#B45309', fg: '#FFFFFF' },
-  { code: 'KEDCO', name: 'Kano Electric', shortLabel: 'KEDCO', bg: '#4338CA', fg: '#FFFFFF' },
-  { code: 'PHED', name: 'Port Harcourt Electric', shortLabel: 'PHED', bg: '#0F766E', fg: '#FFFFFF' },
+  { code: 'AEDC', name: 'Abuja Electric', shortLabel: 'AEDC', bg: '#005B96', fg: '#FFFFFF', logoUrl: '/assets/icons/ic_provider_aedc.png' },
+  { code: 'BEDC', name: 'Benin Electric', shortLabel: 'BEDC', bg: '#1D4ED8', fg: '#FFFFFF', logoUrl: '/assets/icons/ic_provider_bedc.png' },
+  { code: 'EEDC', name: 'Enugu Electric', shortLabel: 'EEDC', bg: '#0D9488', fg: '#FFFFFF', logoUrl: '/assets/icons/ic_provider_eedc.png' },
+  { code: 'EKEDC', name: 'Eko Electric', shortLabel: 'EKEDC', bg: '#E11D48', fg: '#FFFFFF', logoUrl: '/assets/icons/ic_provider_ekedc.png' },
+  { code: 'IBEDC', name: 'Ibadan Electric', shortLabel: 'IBEDC', bg: '#7C3AED', fg: '#FFFFFF', logoUrl: '/assets/icons/ic_provider_ibedc.png' },
+  { code: 'IKEDC', name: 'Ikeja Electric', shortLabel: 'IKEDC', bg: '#EA580C', fg: '#FFFFFF', logoUrl: '/assets/icons/ic_provider_ikedc.png' },
+  { code: 'JED', name: 'Jos Electric', shortLabel: 'JED', bg: '#047857', fg: '#FFFFFF', logoUrl: '/assets/icons/ic_provider_jed.png' },
+  { code: 'KAEDCO', name: 'Kaduna Electric', shortLabel: 'KAED', bg: '#B45309', fg: '#FFFFFF', logoUrl: '/assets/icons/ic_provider_kaedco.png' },
+  { code: 'KEDCO', name: 'Kano Electric', shortLabel: 'KEDCO', bg: '#4338CA', fg: '#FFFFFF', logoUrl: '/assets/icons/ic_provider_kedco.png' },
+  { code: 'PHED', name: 'Port Harcourt Electric', shortLabel: 'PHED', bg: '#0F766E', fg: '#FFFFFF', logoUrl: '/assets/icons/ic_provider_phed.png' },
 ];
 
 export const CABLE_PROVIDERS: ProviderBadgeMeta[] = [
@@ -93,10 +94,10 @@ export const CABLE_PROVIDERS: ProviderBadgeMeta[] = [
 ];
 
 export const EXAM_PROVIDERS: ProviderBadgeMeta[] = [
-  { code: 'WAEC', name: 'WAEC Result Checker', shortLabel: 'WAEC', bg: '#1E3A8A', fg: '#FFFFFF' },
-  { code: 'NECO', name: 'NECO Token', shortLabel: 'NECO', bg: '#065F46', fg: '#FFFFFF' },
-  { code: 'JAMB', name: 'JAMB e-PIN', shortLabel: 'JAMB', bg: '#991B1B', fg: '#FFFFFF' },
-  { code: 'NABTEB', name: 'NABTEB PIN', shortLabel: 'NAB', bg: '#5B21B6', fg: '#FFFFFF' },
+  { code: 'WAEC', name: 'WAEC Result Checker', shortLabel: 'WAEC', bg: '#1E3A8A', fg: '#FFFFFF', logoUrl: '/assets/icons/ic_provider_waec.png' },
+  { code: 'NECO', name: 'NECO Token', shortLabel: 'NECO', bg: '#065F46', fg: '#FFFFFF', logoUrl: '/assets/icons/ic_provider_neco.png' },
+  { code: 'JAMB', name: 'JAMB e-PIN', shortLabel: 'JAMB', bg: '#991B1B', fg: '#FFFFFF', logoUrl: '/assets/icons/ic_provider_jamb.png' },
+  { code: 'NABTEB', name: 'NABTEB PIN', shortLabel: 'NAB', bg: '#5B21B6', fg: '#FFFFFF', logoUrl: '/assets/icons/ic_provider_nabteb.png' },
 ];
 
 export const BANKING_APPS = [
@@ -159,7 +160,7 @@ export const DEFAULT_FORUM_TOPICS: ForumTopic[] = [
     title: 'Welcome to Dr Data Developer Hub & Webhook Best Practices',
     category: 'Announcements',
     author: 'Dr Data Core',
-    body: 'Authenticate server-side calls to Gsubz-VTU-Services with your Bearer API key and verify webhook signatures before crediting customer wallets.',
+    body: 'Authenticate server-side calls to the Dr Data API with your Bearer API key and verify webhook signatures before crediting customer wallets.',
     likes: 24,
     isPinned: true,
     createdAt: 'Today',

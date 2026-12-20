@@ -242,6 +242,7 @@ fun AirtimeScreen(
         PinConfirmDialog(
             title = "Confirm Airtime Purchase",
             subtitle = "$selectedNetwork ${PhoneUtils.formatNaira(amount)} to ${PhoneUtils.normalizeNigerianPhone(phone)}",
+            providerCode = selectedNetwork,
             biometricEnabled = state.profile?.biometricEnabled == true,
             verifyPin = verifyPin,
             onConfirmed = {
@@ -430,6 +431,7 @@ fun DataBundlesScreen(
         PinConfirmDialog(
             title = "Confirm Data Bundle",
             subtitle = "${plan.network} ${plan.sizeLabel} (${plan.category}) • ${PhoneUtils.formatNaira(plan.price)} to ${PhoneUtils.normalizeNigerianPhone(phone)}",
+            providerCode = plan.network,
             biometricEnabled = state.profile?.biometricEnabled == true,
             verifyPin = verifyPin,
             onConfirmed = {
@@ -624,6 +626,7 @@ private fun ElectricityTabContent(
         PinConfirmDialog(
             title = "Confirm Electricity Payment",
             subtitle = "$selectedDisco $meterType • $meterNumber • ${PhoneUtils.formatNaira(amount)}",
+            providerCode = selectedDisco,
             biometricEnabled = state.profile?.biometricEnabled == true,
             verifyPin = verifyPin,
             onConfirmed = {
@@ -762,6 +765,7 @@ private fun CableTvTabContent(
         PinConfirmDialog(
             title = "Confirm Cable TV Renewal",
             subtitle = "$planName for $smartcard • ${PhoneUtils.formatNaira(price)}",
+            providerCode = selectedProvider,
             biometricEnabled = state.profile?.biometricEnabled == true,
             verifyPin = verifyPin,
             onConfirmed = {
@@ -868,6 +872,7 @@ private fun EducationTabContent(
         PinConfirmDialog(
             title = "Confirm Exam PIN Order",
             subtitle = "${selected.name} x$quantity • ${PhoneUtils.formatNaira(total)}",
+            providerCode = selected.code,
             biometricEnabled = state.profile?.biometricEnabled == true,
             verifyPin = verifyPin,
             onConfirmed = {

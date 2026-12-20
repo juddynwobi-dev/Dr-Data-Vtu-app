@@ -242,14 +242,20 @@ fun TransactionReceiptDialog(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(56.dp)
-                        .clip(CircleShape)
-                        .background(statusColor.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(statusIcon, contentDescription = tx.status, tint = statusColor, modifier = Modifier.size(32.dp))
+                    ProviderBadge(code = tx.provider, size = 48.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(statusColor.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(statusIcon, contentDescription = tx.status, tint = statusColor, modifier = Modifier.size(28.dp))
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(tx.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)

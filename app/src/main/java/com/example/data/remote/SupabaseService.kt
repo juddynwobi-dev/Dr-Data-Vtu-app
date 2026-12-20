@@ -709,12 +709,12 @@ object SupabaseService {
             "virtualAccountNumber"
         ).orEmpty()
         val bankName = if (isDynamic) {
-            "Flutter MFB"
+            "Flutterwave MFB"
         } else {
             pick("bank_name", "bankName", "bank") ?: "Dedicated Virtual Account"
         }
         val acctName = if (isDynamic) {
-            "wallet top up"
+            "Wallet topup"
         } else {
             pick(
                 "account_name",
@@ -805,8 +805,18 @@ object SupabaseService {
         )
     }
 
+    private fun sanitizeServerMessage(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val lower = raw.lowercase()
+        return if (lower.contains("supabase")) {
+            "Service temporarily unavailable. Please try again later."
+        } else {
+            raw
+        }
+    }
+
     private fun friendlyOtpError(rawBody: String, statusCode: Int): String {
-        val msg = extractErrorMessage(rawBody)
+        val msg = sanitizeServerMessage(extractErrorMessage(rawBody))
         val lower = msg.orEmpty().lowercase()
         return when {
             lower.contains("expired") || lower.contains("otp_expired") ->
@@ -821,7 +831,7 @@ object SupabaseService {
     }
 
     private fun friendlyError(rawBody: String, statusCode: Int, fallback: String): String {
-        val msg = extractErrorMessage(rawBody)
+        val msg = sanitizeServerMessage(extractErrorMessage(rawBody))
         if (!msg.isNullOrBlank()) return msg
         return when (statusCode) {
             401 -> "Your session has expired. Please sign in again."

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { CheckCircle2, Clock, Copy, Mail, MessageCircle, Phone, Share2, ShieldCheck, X, XCircle } from 'lucide-react';
 import { formatNaira, SUPPORT_INFO } from '../lib/phone';
 import type { TransactionRecord } from '../lib/catalog';
+import { ProviderBadge } from './Badges';
 
 export const CustomerSupportCard: React.FC<{ onToast: (msg: string) => void }> = ({ onToast }) => {
   const copy = (label: string, value: string) => {
@@ -87,10 +88,11 @@ export const CustomerSupportCard: React.FC<{ onToast: (msg: string) => void }> =
 export const PinConfirmModal: React.FC<{
   title: string;
   subtitle: string;
+  providerCode?: string;
   verifyPin: (pin: string) => boolean;
   onConfirm: () => void;
   onClose: () => void;
-}> = ({ title, subtitle, verifyPin, onConfirm, onClose }) => {
+}> = ({ title, subtitle, providerCode, verifyPin, onConfirm, onClose }) => {
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
 
@@ -123,7 +125,10 @@ export const PinConfirmModal: React.FC<{
             <X className="w-4 h-4" />
           </button>
         </div>
-        <p className="text-xs text-slate-500 dark:text-slate-400">{subtitle}</p>
+        <div className="flex items-center gap-3">
+          {providerCode && <ProviderBadge code={providerCode} size="md" />}
+          <p className="text-xs text-slate-500 dark:text-slate-400">{subtitle}</p>
+        </div>
         <input
           type="password"
           inputMode="numeric"
@@ -201,7 +206,10 @@ export const ReceiptModal: React.FC<{
           </button>
         </div>
         <div className="text-center space-y-1">
-          <Icon className={`w-12 h-12 mx-auto ${color}`} />
+          <div className="flex items-center justify-center gap-3 mb-1">
+            <ProviderBadge code={tx.provider} size="lg" />
+            <Icon className={`w-12 h-12 ${color}`} />
+          </div>
           <h3 className="font-bold text-lg">{tx.title}</h3>
           <div className="text-2xl font-extrabold text-brand font-tabular">{formatNaira(tx.amount)}</div>
         </div>
