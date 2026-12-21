@@ -1,4 +1,4 @@
-# Dr Data (v4.0.0) — Customer Presentation & Overview Guide
+# Dr Data (v5.0.0) — Customer Presentation & Overview Guide
 
 This document helps you clearly explain **Dr Data**, how it works, and the engineering behind it when presenting to customers, partners, or prospective clients.
 
@@ -39,7 +39,7 @@ This document helps you clearly explain **Dr Data**, how it works, and the engin
   - Developer API key generation for authorized integrations.
   - Full account deletion control inside the app.
 - **Automated Versioned Releases**
-  - Automated build and release pipeline currently shipping **Dr Data v4.0.0** (`versionCode = 5`) for consistent, trackable updates.
+  - Automated build and release pipeline currently shipping **Dr Data v5.0.0** (`versionCode = 6`) for consistent, trackable updates.
 
 ---
 
@@ -64,7 +64,7 @@ This document helps you clearly explain **Dr Data**, how it works, and the engin
 > "Funding is automated. Once your transfer settles, the payment webhook verifies it and credits your wallet automatically."
 
 **Q: Can it handle future updates and new providers?**
-> "Yes. The app is built modularly with an automated release pipeline (currently on v4.0.0), so adding new plans, providers, or features is straightforward."
+> "Yes. The app is built modularly with an automated release pipeline (currently on v5.0.0), so adding new plans, providers, or features is straightforward."
 
 **Q: How do customers reach support?**
 > "Support is built directly into the app via email (`support@drdata.ng`), phone (`07025070367`), and WhatsApp."

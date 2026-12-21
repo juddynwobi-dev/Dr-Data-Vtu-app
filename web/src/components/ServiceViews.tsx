@@ -745,12 +745,20 @@ export const DynamicAccountView: React.FC<{
               rel="noopener noreferrer"
               className="rounded-xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline hover:border-brand p-3 flex items-center gap-2.5 transition"
             >
-              <div
-                style={{ backgroundColor: b.bg }}
-                className="w-9 h-9 rounded-full text-white text-xs font-bold flex items-center justify-center shrink-0"
-              >
-                {b.short}
-              </div>
+              {b.logoUrl ? (
+                <img
+                  src={b.logoUrl}
+                  alt={`${b.name} logo`}
+                  className="w-9 h-9 rounded-lg object-contain shrink-0"
+                />
+              ) : (
+                <div
+                  style={{ backgroundColor: b.bg }}
+                  className="w-9 h-9 rounded-lg text-white text-xs font-bold flex items-center justify-center shrink-0"
+                >
+                  {b.short}
+                </div>
+              )}
               <span className="text-xs font-semibold truncate flex-1">{b.name}</span>
               <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
             </a>

@@ -679,12 +679,6 @@ fun AuthScreen(
                     }
                 }
 
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    SupportInfo.APP_VERSION,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
                 Spacer(Modifier.height(24.dp))
             }
         }

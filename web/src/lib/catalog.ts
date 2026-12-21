@@ -87,10 +87,10 @@ export const DISCOS: ProviderBadgeMeta[] = [
 ];
 
 export const CABLE_PROVIDERS: ProviderBadgeMeta[] = [
-  { code: 'DStv', name: 'DStv', shortLabel: 'DStv', bg: '#0066B3', fg: '#FFFFFF' },
-  { code: 'GOtv', name: 'GOtv', shortLabel: 'GOtv', bg: '#00A859', fg: '#FFFFFF' },
-  { code: 'Showmax', name: 'Showmax', shortLabel: 'SHOW', bg: '#E50914', fg: '#FFFFFF' },
-  { code: 'StarTimes', name: 'StarTimes', shortLabel: 'STAR', bg: '#FF6600', fg: '#FFFFFF' },
+  { code: 'DStv', name: 'DStv', shortLabel: 'DStv', bg: '#0066B3', fg: '#FFFFFF', logoUrl: '/assets/icons/ic_provider_dstv.png' },
+  { code: 'GOtv', name: 'GOtv', shortLabel: 'GOtv', bg: '#00A859', fg: '#FFFFFF', logoUrl: '/assets/icons/ic_provider_gotv.png' },
+  { code: 'Showmax', name: 'Showmax', shortLabel: 'SHOW', bg: '#E50914', fg: '#FFFFFF', logoUrl: '/assets/icons/ic_provider_showmax.png' },
+  { code: 'StarTimes', name: 'StarTimes', shortLabel: 'STAR', bg: '#FF6600', fg: '#FFFFFF', logoUrl: '/assets/icons/ic_provider_startimes.png' },
 ];
 
 export const EXAM_PROVIDERS: ProviderBadgeMeta[] = [
@@ -101,17 +101,17 @@ export const EXAM_PROVIDERS: ProviderBadgeMeta[] = [
 ];
 
 export const BANKING_APPS = [
-  { name: 'OPay', short: 'OP', bg: '#00B875', url: 'https://www.opayweb.com/' },
-  { name: 'PalmPay', short: 'PP', bg: '#6B21A8', url: 'https://www.palmpay.com/' },
-  { name: 'Kuda', short: 'KD', bg: '#40196D', url: 'https://kuda.com/' },
-  { name: 'Moniepoint', short: 'MP', bg: '#0369A1', url: 'https://moniepoint.com/' },
-  { name: 'Moniepoint Business', short: 'MB', bg: '#0284C7', url: 'https://business.moniepoint.com/' },
-  { name: 'GTWorld', short: 'GT', bg: '#D9480F', url: 'https://www.gtbank.com/' },
-  { name: 'Zenith', short: 'ZB', bg: '#C92A2A', url: 'https://www.zenithbank.com/' },
-  { name: 'Access', short: 'AC', bg: '#F59E0B', url: 'https://www.accessbankplc.com/' },
-  { name: 'FirstMobile', short: 'FB', bg: '#003366', url: 'https://www.firstbanknigeria.com/' },
-  { name: 'UBA', short: 'UB', bg: '#B91C1C', url: 'https://www.ubagroup.com/' },
-  { name: 'Stanbic IBTC', short: 'SB', bg: '#0033A1', url: 'https://www.stanbicibtc.com/' },
+  { name: 'OPay', short: 'OP', bg: '#00B875', url: 'https://www.opayweb.com/', logoUrl: '/assets/icons/ic_bank_opay.png' },
+  { name: 'PalmPay', short: 'PP', bg: '#6B21A8', url: 'https://www.palmpay.com/', logoUrl: '/assets/icons/ic_bank_palmpay.png' },
+  { name: 'Kuda', short: 'KD', bg: '#40196D', url: 'https://kuda.com/', logoUrl: '/assets/icons/ic_bank_kuda.png' },
+  { name: 'Moniepoint', short: 'MP', bg: '#0369A1', url: 'https://moniepoint.com/', logoUrl: '/assets/icons/ic_bank_moniepoint.png' },
+  { name: 'Moniepoint Business', short: 'MB', bg: '#0284C7', url: 'https://business.moniepoint.com/', logoUrl: '/assets/icons/ic_bank_moniepoint.png' },
+  { name: 'GTWorld', short: 'GT', bg: '#D9480F', url: 'https://www.gtbank.com/', logoUrl: '/assets/icons/ic_bank_gtworld.png' },
+  { name: 'Zenith', short: 'ZB', bg: '#C92A2A', url: 'https://www.zenithbank.com/', logoUrl: '/assets/icons/ic_bank_zenith.png' },
+  { name: 'Access', short: 'AC', bg: '#F59E0B', url: 'https://www.accessbankplc.com/', logoUrl: '/assets/icons/ic_bank_access.png' },
+  { name: 'FirstMobile', short: 'FB', bg: '#003366', url: 'https://www.firstbanknigeria.com/', logoUrl: '/assets/icons/ic_bank_firstbank.png' },
+  { name: 'UBA', short: 'UB', bg: '#B91C1C', url: 'https://www.ubagroup.com/', logoUrl: '/assets/icons/ic_bank_uba.png' },
+  { name: 'Stanbic IBTC', short: 'SB', bg: '#0033A1', url: 'https://www.stanbicibtc.com/', logoUrl: '/assets/icons/ic_bank_stanbic.png' },
 ];
 
 export const DEFAULT_DATA_PLANS: DataPlan[] = [

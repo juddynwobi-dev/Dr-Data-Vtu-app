@@ -879,7 +879,6 @@ export function App() {
               </button>
             )}
           </div>
-          <p className="text-center text-[11px] text-slate-400 pt-1">{SUPPORT_INFO.footer}</p>
           </div>
         </div>
         {toast && <ToastBanner message={toast} />}

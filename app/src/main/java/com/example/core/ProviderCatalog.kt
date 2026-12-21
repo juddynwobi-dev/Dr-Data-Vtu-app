@@ -51,7 +51,8 @@ data class BankAppInfo(
     val packageName: String,
     val shortCode: String,
     val brandColor: Color,
-    val playStoreFallback: String
+    val playStoreFallback: String,
+    @DrawableRes val logoRes: Int? = null
 )
 
 object ProviderCatalog {
@@ -76,10 +77,10 @@ object ProviderCatalog {
     )
 
     val cableProviders = listOf(
-        ProviderBadgeInfo("DStv", "DStv", "DStv", Color(0xFF0066B3), Color.White),
-        ProviderBadgeInfo("GOtv", "GOtv", "GOtv", Color(0xFF00A859), Color.White),
-        ProviderBadgeInfo("Showmax", "Showmax", "SHOW", Color(0xFFE50914), Color.White),
-        ProviderBadgeInfo("StarTimes", "StarTimes", "STAR", Color(0xFFFF6600), Color.White)
+        ProviderBadgeInfo("DStv", "DStv", "DStv", Color(0xFF0066B3), Color.White, R.drawable.ic_provider_dstv),
+        ProviderBadgeInfo("GOtv", "GOtv", "GOtv", Color(0xFF00A859), Color.White, R.drawable.ic_provider_gotv),
+        ProviderBadgeInfo("Showmax", "Showmax", "SHOW", Color(0xFFE50914), Color.White, R.drawable.ic_provider_showmax),
+        ProviderBadgeInfo("StarTimes", "StarTimes", "STAR", Color(0xFFFF6600), Color.White, R.drawable.ic_provider_startimes)
     )
 
     val examProviders = listOf(
@@ -90,17 +91,17 @@ object ProviderCatalog {
     )
 
     val nigerianBanks = listOf(
-        BankAppInfo("OPay", "team.opay.pay", "OP", Color(0xFF00B875), "https://play.google.com/store/apps/details?id=team.opay.pay"),
-        BankAppInfo("PalmPay", "com.transsnet.palmpay", "PP", Color(0xFF6B21A8), "https://play.google.com/store/apps/details?id=com.transsnet.palmpay"),
-        BankAppInfo("Kuda", "com.kudabank.app", "KD", Color(0xFF40196D), "https://play.google.com/store/apps/details?id=com.kudabank.app"),
-        BankAppInfo("Moniepoint", "com.moniepoint.personal", "MP", Color(0xFF0369A1), "https://play.google.com/store/apps/details?id=com.moniepoint.personal"),
-        BankAppInfo("Moniepoint Biz", "com.teamapt.moniepoint.business", "MB", Color(0xFF0284C7), "https://play.google.com/store/apps/details?id=com.teamapt.moniepoint.business"),
-        BankAppInfo("GTWorld", "com.gtbank.gtworldv1", "GT", Color(0xFFD9480F), "https://play.google.com/store/apps/details?id=com.gtbank.gtworldv1"),
-        BankAppInfo("Zenith", "com.zenithbank.eazymoney", "ZB", Color(0xFFC92A2A), "https://play.google.com/store/apps/details?id=com.zenithbank.eazymoney"),
-        BankAppInfo("Access", "com.accessbank.nextgen", "AC", Color(0xFFF59E0B), "https://play.google.com/store/apps/details?id=com.accessbank.nextgen"),
-        BankAppInfo("FirstMobile", "com.firstbank.firstmobile", "FB", Color(0xFF003366), "https://play.google.com/store/apps/details?id=com.firstbank.firstmobile"),
-        BankAppInfo("UBA", "com.uba.vericash", "UB", Color(0xFFB91C1C), "https://play.google.com/store/apps/details?id=com.uba.vericash"),
-        BankAppInfo("Stanbic IBTC", "com.stanbicibtc.mobilebanking", "SB", Color(0xFF0033A1), "https://play.google.com/store/apps/details?id=com.stanbicibtc.mobilebanking")
+        BankAppInfo("OPay", "team.opay.pay", "OP", Color(0xFF00B875), "https://play.google.com/store/apps/details?id=team.opay.pay", R.drawable.ic_bank_opay),
+        BankAppInfo("PalmPay", "com.transsnet.palmpay", "PP", Color(0xFF6B21A8), "https://play.google.com/store/apps/details?id=com.transsnet.palmpay", R.drawable.ic_bank_palmpay),
+        BankAppInfo("Kuda", "com.kudabank.app", "KD", Color(0xFF40196D), "https://play.google.com/store/apps/details?id=com.kudabank.app", R.drawable.ic_bank_kuda),
+        BankAppInfo("Moniepoint", "com.moniepoint.personal", "MP", Color(0xFF0369A1), "https://play.google.com/store/apps/details?id=com.moniepoint.personal", R.drawable.ic_bank_moniepoint),
+        BankAppInfo("Moniepoint Biz", "com.teamapt.moniepoint.business", "MB", Color(0xFF0284C7), "https://play.google.com/store/apps/details?id=com.teamapt.moniepoint.business", R.drawable.ic_bank_moniepoint),
+        BankAppInfo("GTWorld", "com.gtbank.gtworldv1", "GT", Color(0xFFD9480F), "https://play.google.com/store/apps/details?id=com.gtbank.gtworldv1", R.drawable.ic_bank_gtworld),
+        BankAppInfo("Zenith", "com.zenithbank.eazymoney", "ZB", Color(0xFFC92A2A), "https://play.google.com/store/apps/details?id=com.zenithbank.eazymoney", R.drawable.ic_bank_zenith),
+        BankAppInfo("Access", "com.accessbank.nextgen", "AC", Color(0xFFF59E0B), "https://play.google.com/store/apps/details?id=com.accessbank.nextgen", R.drawable.ic_bank_access),
+        BankAppInfo("FirstMobile", "com.firstbank.firstmobile", "FB", Color(0xFF003366), "https://play.google.com/store/apps/details?id=com.firstbank.firstmobile", R.drawable.ic_bank_firstbank),
+        BankAppInfo("UBA", "com.uba.vericash", "UB", Color(0xFFB91C1C), "https://play.google.com/store/apps/details?id=com.uba.vericash", R.drawable.ic_bank_uba),
+        BankAppInfo("Stanbic IBTC", "com.stanbicibtc.mobilebanking", "SB", Color(0xFF0033A1), "https://play.google.com/store/apps/details?id=com.stanbicibtc.mobilebanking", R.drawable.ic_bank_stanbic)
     )
 
     val defaultDataPlans = listOf(
