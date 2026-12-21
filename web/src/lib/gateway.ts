@@ -99,10 +99,9 @@ function extractError(rawText: string, status: number, isOtp = false): string {
   if (status === 429 || lower.includes('rate')) {
     return 'Too many attempts. Please wait a moment and try again.';
   }
-  if (lower.includes('supabase')) {
-    return 'Service temporarily unavailable. Please try again later.';
+  if (msg) {
+    return msg.replace(/supabase/gi, 'server');
   }
-  if (msg) return msg;
   if (status === 401) return 'Your session expired. Please sign in again.';
   if (status === 403) return 'You do not have permission for this action.';
   if (status >= 500) return 'Server is temporarily unavailable. Please try again shortly.';
@@ -356,4 +355,27 @@ export function parseVirtualAccountResponse(
     : pick('message', 'msg', 'detail', 'response_message') ?? 'The server did not return an account number.';
 
   return { bankName, accountNumber, accountName, expiresAt, errorMessage };
+}
+
+export function parseApiKeyResponse(rawData: unknown, rawText = ''): string | null {
+  if (rawData && typeof rawData === 'object' && !Array.isArray(rawData)) {
+    const root = rawData as Record<string, unknown>;
+    const candidates: Record<string, unknown>[] = [root];
+    for (const k of ['data', 'result']) {
+      const nested = root[k];
+      if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+        candidates.push(nested as Record<string, unknown>);
+      }
+    }
+    for (const obj of candidates) {
+      for (const field of ['api_key', 'apiKey', 'key', 'token', 'secret', 'value']) {
+        const v = obj[field];
+        if (typeof v === 'string' && v.trim() && v.trim().toLowerCase() !== 'null') {
+          return v.trim();
+        }
+      }
+    }
+  }
+  const match = rawText.match(/(drd|sk|pk)_[a-zA-Z0-9_-]{8,}/);
+  return match ? match[0] : null;
 }

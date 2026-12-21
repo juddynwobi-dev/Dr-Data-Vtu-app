@@ -92,6 +92,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     }
                     syncLivePrices(silent = true)
+                    refreshRemoteData(savedUid)
                     return@launch
                 }
             }
@@ -1461,10 +1462,15 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 return@launch
             }
             val raw = result.getOrNull().orEmpty()
-            val newKey = if (raw.contains("drd_")) {
-                Regex("drd_[a-zA-Z0-9_]+").find(raw)?.value ?: "drd_live_${UUID.randomUUID().toString().replace("-", "").take(28)}"
-            } else {
-                "drd_live_${UUID.randomUUID().toString().replace("-", "").take(28)}"
+            val newKey = SupabaseService.parseApiKeyResponse(raw)
+            if (newKey.isNullOrBlank()) {
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = "Server did not return an API key. Please try again."
+                    )
+                }
+                return@launch
             }
             secureStorage.saveDeveloperApiKey(profile.id, newKey)
             _uiState.update {

@@ -38,6 +38,7 @@ import {
   clearSessionTokens,
   EDGE_FUNCTIONS,
   gw,
+  parseApiKeyResponse,
   parseVirtualAccountResponse,
   setSessionTokens,
   type GatewayAuthResponse,
@@ -415,10 +416,15 @@ export function App() {
     }
     setIsCreatingPermanent(true);
     setPermanentError(null);
+    const parts = user.fullName.trim().split(/\s+/).filter(Boolean);
+    const firstName = parts[0] ?? '';
+    const lastName = parts.slice(1).join(' ') || firstName;
     const body: Record<string, string> = {
       email: user.email,
       full_name: user.fullName,
       name: user.fullName,
+      first_name: firstName,
+      last_name: lastName,
     };
     if (user.phone) body.phone = user.phone;
     if (cleanNin) body.nin = cleanNin;
@@ -437,6 +443,24 @@ export function App() {
       setIsCreatingPermanent(false);
       setPermanentError(null);
       showToast(`Permanent account created: ${parsed.accountNumber}`);
+      return;
+    }
+    const vaRes = await gw<Array<{ account_number?: string; bank_name?: string; account_type?: string }>>(
+      '/rest/v1/virtual_accounts',
+      { query: { select: '*' } },
+    );
+    const permRow = Array.isArray(vaRes.data)
+      ? vaRes.data.find((a) => (a.account_type ?? '').toLowerCase() === 'permanent' && a.account_number)
+      : undefined;
+    if (permRow?.account_number) {
+      setUser({
+        ...user,
+        permAccountNumber: permRow.account_number,
+        permBankName: permRow.bank_name || 'Dedicated Virtual Account',
+      });
+      setIsCreatingPermanent(false);
+      setPermanentError(null);
+      showToast(`Permanent account created: ${permRow.account_number}`);
       return;
     }
     const msg = parsed.errorMessage ?? 'Server did not return a permanent account number.';
@@ -1123,17 +1147,17 @@ export function App() {
               dailyCalls={dailyCalls}
               topics={topics}
               onGenerateKey={async () => {
-                const res = await gw<{ api_key?: string }>(EDGE_FUNCTIONS.generateApiKey, {
+                const res = await gw(EDGE_FUNCTIONS.generateApiKey, {
                   method: 'POST',
                   body: {},
                 });
                 if (!res.ok) return showToast(res.error ?? 'Could not generate API key.');
-                const match = res.data?.api_key ?? res.rawText.match(/drd_[a-zA-Z0-9_]+/)?.[0] ?? '';
-                if (match) {
-                  setApiKey(match);
+                const key = parseApiKeyResponse(res.data, res.rawText);
+                if (key) {
+                  setApiKey(key);
                   showToast('Developer API key generated');
                 } else {
-                  showToast('API key request completed.');
+                  showToast('Server did not return an API key. Please try again.');
                 }
               }}
               onSaveWebhook={(u) => {

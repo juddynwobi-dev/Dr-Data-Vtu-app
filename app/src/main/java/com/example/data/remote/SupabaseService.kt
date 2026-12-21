@@ -603,14 +603,20 @@ object SupabaseService {
         phone: String? = null,
         nin: String? = null
     ): Result<String> = runCatching {
+        val cleanName = fullName?.trim().orEmpty()
+        val nameParts = cleanName.split(Regex("\\s+")).filter { it.isNotBlank() }
+        val firstName = nameParts.firstOrNull().orEmpty()
+        val lastName = nameParts.drop(1).joinToString(" ").ifBlank { firstName }
         val resp = gw(
             path = EdgeFunctions.CREATE_PERMANENT_ACCOUNT,
             method = "POST",
             body = buildJsonObject {
                 if (!email.isNullOrBlank()) put("email", email.trim())
-                if (!fullName.isNullOrBlank()) {
-                    put("full_name", fullName.trim())
-                    put("name", fullName.trim())
+                if (cleanName.isNotBlank()) {
+                    put("full_name", cleanName)
+                    put("name", cleanName)
+                    put("first_name", firstName)
+                    put("last_name", lastName)
                 }
                 if (!phone.isNullOrBlank()) put("phone", phone.trim())
                 if (!nin.isNullOrBlank()) put("nin", nin.filter(Char::isDigit))
@@ -760,6 +766,31 @@ object SupabaseService {
         resp.body
     }
 
+    fun parseApiKeyResponse(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return null
+        val root = parseJsonObject(trimmed)
+        if (root != null) {
+            val candidates = buildList {
+                add(root)
+                (root["data"] as? JsonObject)?.let(::add)
+                (root["result"] as? JsonObject)?.let(::add)
+            }
+            val keys = listOf("api_key", "apiKey", "key", "token", "secret", "value")
+            for (obj in candidates) {
+                for (k in keys) {
+                    val v = obj[k]?.jsonPrimitive?.contentOrNull?.trim()
+                    if (!v.isNullOrBlank() && !v.equals("null", ignoreCase = true)) {
+                        return v
+                    }
+                }
+            }
+        }
+        val prefixed = Regex("(drd|sk|pk)_[a-zA-Z0-9_\\-]{8,}").find(trimmed)?.value
+        if (!prefixed.isNullOrBlank()) return prefixed
+        return null
+    }
+
     // ---- JSON parsers ----
 
     private fun parseJsonObject(raw: String): JsonObject? {
@@ -807,12 +838,7 @@ object SupabaseService {
 
     private fun sanitizeServerMessage(raw: String?): String? {
         if (raw.isNullOrBlank()) return null
-        val lower = raw.lowercase()
-        return if (lower.contains("supabase")) {
-            "Service temporarily unavailable. Please try again later."
-        } else {
-            raw
-        }
+        return raw.replace(Regex("supabase", RegexOption.IGNORE_CASE), "server")
     }
 
     private fun friendlyOtpError(rawBody: String, statusCode: Int): String {

@@ -795,11 +795,22 @@ fun DevForumScreen(
                             onClick = {
                                 if (state.developerApiKey.isBlank()) onGenerateApiKey() else confirmRegen = true
                             },
+                            enabled = !state.isLoading,
                             modifier = Modifier.testTag("generate_api_key_btn")
                         ) {
-                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (state.developerApiKey.isBlank()) "Generate Key" else "Regenerate Key")
+                            if (state.isLoading) {
+                                androidx.compose.material3.CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Generating...")
+                            } else {
+                                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (state.developerApiKey.isBlank()) "Generate Key" else "Regenerate Key")
+                            }
                         }
                     }
                     OutlinedTextField(

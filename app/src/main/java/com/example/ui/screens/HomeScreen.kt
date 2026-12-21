@@ -65,6 +65,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -745,6 +746,11 @@ fun HomeDashboardScreen(
     }
 
     if (showCreatePermDialog) {
+        LaunchedEffect(profile?.permAccountNumber) {
+            if (!profile?.permAccountNumber.isNullOrBlank()) {
+                showCreatePermDialog = false
+            }
+        }
         AlertDialog(
             onDismissRequest = {
                 if (!state.isCreatingPermanentAccount) showCreatePermDialog = false
@@ -782,12 +788,21 @@ fun HomeDashboardScreen(
                 Button(
                     onClick = {
                         onCreatePermanentAccount(ninInput.ifBlank { null })
-                        showCreatePermDialog = false
                     },
                     enabled = !state.isCreatingPermanentAccount,
                     modifier = Modifier.testTag("confirm_create_perm_btn")
                 ) {
-                    Text("Create Account")
+                    if (state.isCreatingPermanentAccount) {
+                        androidx.compose.material3.CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Creating...")
+                    } else {
+                        Text("Create Account")
+                    }
                 }
             },
             dismissButton = {
