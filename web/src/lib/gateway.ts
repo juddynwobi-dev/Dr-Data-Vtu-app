@@ -345,11 +345,11 @@ export function parseVirtualAccountResponse(
   const accountNumber = pick('account_number', 'accountNumber', 'nuban', 'virtual_account_number', 'virtualAccountNumber') ?? '';
   const bankName = isDynamic
     ? 'Flutterwave MFB'
-    : (pick('bank_name', 'bankName', 'bank') ?? 'Dedicated Virtual Account');
+    : (pick('bank_name', 'bankName', 'account_bank_name', 'bank') ?? 'Dedicated Virtual Account');
   const accountName = isDynamic
     ? 'Wallet topup'
     : (pick('account_name', 'accountName', 'account_holder_name', 'customer_name') ?? fallbackName);
-  const expiresAt = pick('expires_at', 'expiresAt', 'expiry_date', 'expiryDate', 'expiration');
+  const expiresAt = pick('expires_at', 'expiresAt', 'account_expiration_datetime', 'expiry_date', 'expiryDate', 'expiration');
   const errorMessage = accountNumber
     ? undefined
     : pick('message', 'msg', 'detail', 'response_message') ?? 'The server did not return an account number.';

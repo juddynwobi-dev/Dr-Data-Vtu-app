@@ -161,6 +161,8 @@ fun AuthScreen(
     state: DrDataUiState,
     onModeChange: (AuthMode) -> Unit,
     onLogin: (String, String) -> Unit,
+    onVerifySignInOtp: (String) -> Unit,
+    onResendSignInOtp: () -> Unit,
     onSignUp: (String, String, String, String) -> Unit,
     onVerifySignUpOtp: (String) -> Unit,
     onResendSignUpOtp: () -> Unit,
@@ -182,7 +184,9 @@ fun AuthScreen(
     var confirmError by remember { mutableStateOf<String?>(null) }
     var resendSeconds by remember { mutableIntStateOf(0) }
 
-    val isOtpMode = state.authMode == AuthMode.SIGN_UP_OTP || state.authMode == AuthMode.FORGOT_OTP
+    val isOtpMode = state.authMode == AuthMode.SIGN_IN_OTP ||
+        state.authMode == AuthMode.SIGN_UP_OTP ||
+        state.authMode == AuthMode.FORGOT_OTP
 
     LaunchedEffect(state.otpCountdownNonce) {
         if (state.otpCountdownNonce > 0) {
@@ -200,6 +204,7 @@ fun AuthScreen(
     fun submit() {
         when (state.authMode) {
             AuthMode.LOGIN -> onLogin(email, password)
+            AuthMode.SIGN_IN_OTP -> onVerifySignInOtp(otpCode)
             AuthMode.SIGN_UP -> {
                 if (confirmPassword.isEmpty() || password != confirmPassword) {
                     confirmError = "Passwords do not match."
@@ -285,6 +290,7 @@ fun AuthScreen(
                     Text(
                         text = when (state.authMode) {
                             AuthMode.LOGIN -> "Welcome back. Top up in seconds."
+                            AuthMode.SIGN_IN_OTP -> "Enter the code sent to your email to sign in."
                             AuthMode.SIGN_UP -> "Open your free wallet in under a minute."
                             AuthMode.SIGN_UP_OTP -> "Enter the code sent to your email."
                             AuthMode.FORGOT_PASSWORD -> "We'll send a verification code."
@@ -321,6 +327,7 @@ fun AuthScreen(
                         Text(
                             text = when (state.authMode) {
                                 AuthMode.LOGIN -> "Sign In"
+                                AuthMode.SIGN_IN_OTP -> "Verify Sign In"
                                 AuthMode.SIGN_UP -> "Create Account"
                                 AuthMode.SIGN_UP_OTP -> "Verify Your Email"
                                 AuthMode.FORGOT_PASSWORD -> "Reset Password"
@@ -334,10 +341,10 @@ fun AuthScreen(
 
                         if (isOtpMode) {
                             Text(
-                                text = if (state.authMode == AuthMode.SIGN_UP_OTP) {
-                                    "Enter the 6 to 10 digit code sent to ${state.pendingOtpEmail}."
-                                } else {
-                                    "If ${state.pendingOtpEmail} exists, enter the 6 to 10 digit code sent to your inbox."
+                                text = when (state.authMode) {
+                                    AuthMode.SIGN_IN_OTP -> "Enter the 6 to 10 digit code sent to ${state.pendingOtpEmail} to finish signing in."
+                                    AuthMode.SIGN_UP_OTP -> "Enter the 6 to 10 digit code sent to ${state.pendingOtpEmail}."
+                                    else -> "If ${state.pendingOtpEmail} exists, enter the 6 to 10 digit code sent to your inbox."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -366,8 +373,11 @@ fun AuthScreen(
                                 TextButton(
                                     enabled = resendSeconds == 0 && !state.isLoading,
                                     onClick = {
-                                        if (state.authMode == AuthMode.SIGN_UP_OTP) onResendSignUpOtp()
-                                        else onResendRecoveryOtp()
+                                        when (state.authMode) {
+                                            AuthMode.SIGN_IN_OTP -> onResendSignInOtp()
+                                            AuthMode.SIGN_UP_OTP -> onResendSignUpOtp()
+                                            else -> onResendRecoveryOtp()
+                                        }
                                     },
                                     modifier = Modifier.testTag("auth_resend_otp_btn")
                                 ) {
@@ -593,6 +603,7 @@ fun AuthScreen(
                                 Text(
                                     when (state.authMode) {
                                         AuthMode.LOGIN -> "Sign In"
+                                        AuthMode.SIGN_IN_OTP -> "Verify & Sign In"
                                         AuthMode.SIGN_UP -> "Create Account"
                                         AuthMode.SIGN_UP_OTP -> "Verify Code"
                                         AuthMode.FORGOT_PASSWORD -> "Send Reset Code"
@@ -651,6 +662,7 @@ fun AuthScreen(
                             }
                         }
                     }
+                    AuthMode.SIGN_IN_OTP,
                     AuthMode.FORGOT_PASSWORD,
                     AuthMode.FORGOT_OTP,
                     AuthMode.SIGN_UP_OTP,

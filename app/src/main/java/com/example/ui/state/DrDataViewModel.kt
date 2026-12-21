@@ -17,6 +17,7 @@ import com.example.data.local.BeneficiaryEntity
 import com.example.data.local.DrDataDatabase
 import com.example.data.local.TransactionEntity
 import com.example.data.local.UserProfileEntity
+import com.example.data.remote.AuthSessionPayload
 import com.example.data.remote.AuthUserPayload
 import com.example.data.remote.SupabaseService
 import com.example.data.remote.TokenStore
@@ -52,6 +53,10 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
     private var activeDb: DrDataDatabase? = null
     private var recoveryAccessToken: String? = null
     private var recoveryRefreshToken: String? = null
+    private var pendingSignInSession: AuthSessionPayload? = null
+    private var pendingSignInEmail: String = ""
+    private var pendingSignInName: String = ""
+    private var pendingSignInPhone: String = ""
 
     init {
         SupabaseService.attachTokenStore(object : TokenStore {
@@ -142,6 +147,12 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setAuthMode(mode: AuthMode) {
+        if (mode != AuthMode.SIGN_IN_OTP) {
+            pendingSignInSession = null
+            pendingSignInEmail = ""
+            pendingSignInName = ""
+            pendingSignInPhone = ""
+        }
         _uiState.update { it.copy(authMode = mode, errorMessage = null, infoMessage = null) }
     }
 
@@ -212,20 +223,120 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
             val res = SupabaseService.signIn(cleanEmail, password)
             res.onSuccess { session ->
-                val access = session.accessToken.orEmpty()
-                val uid = session.user?.id?.ifBlank { null }
-                    ?: SecureStorage.sha256Hex(cleanEmail.lowercase()).take(16)
                 val userEmail = session.user?.email?.ifBlank { null } ?: cleanEmail
                 val userName = session.user?.fullName?.ifBlank { null }
                     ?: userEmail.substringBefore("@").replaceFirstChar { it.uppercase() }
                 val userPhone = session.user?.phone.orEmpty()
-                secureStorage.saveSessionTokens(access, session.refreshToken, uid, userEmail)
-                bindUserDatabase(uid)
-                hydrateOrCreateProfile(uid, userEmail, userName, userPhone)
-                refreshRemoteData(uid)
+                SupabaseService.sendEmailOtp(userEmail)
+                    .onSuccess {
+                        pendingSignInSession = session
+                        pendingSignInEmail = userEmail
+                        pendingSignInName = userName
+                        pendingSignInPhone = userPhone
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                authMode = AuthMode.SIGN_IN_OTP,
+                                pendingOtpEmail = userEmail,
+                                pendingOtpFullName = userName,
+                                pendingOtpPhone = userPhone,
+                                otpCountdownNonce = it.otpCountdownNonce + 1,
+                                infoMessage = "We sent a verification code to $userEmail."
+                            )
+                        }
+                    }
+                    .onFailure { err ->
+                        pendingSignInSession = null
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                errorMessage = friendlyFailure(err, "Could not send sign-in verification code.")
+                            )
+                        }
+                    }
             }.onFailure { err ->
                 _uiState.update { it.copy(isLoading = false, errorMessage = friendlyFailure(err, "Login failed.")) }
             }
+        }
+    }
+
+    fun verifySignInOtp(code: String) {
+        val cleanCode = code.filter(Char::isDigit)
+        val email = _uiState.value.pendingOtpEmail.ifBlank { pendingSignInEmail }
+        if (cleanCode.length !in 6..10) {
+            _uiState.update { it.copy(errorMessage = "Enter a 6 to 10 digit code.") }
+            return
+        }
+        if (email.isBlank()) {
+            setAuthMode(AuthMode.LOGIN)
+            _uiState.update { it.copy(errorMessage = "Sign-in session expired. Please sign in again.") }
+            return
+        }
+        if (!requireOnline()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
+            SupabaseService.verifyOtp(type = "email", email = email, token = cleanCode)
+                .onSuccess { otpSession ->
+                    val fallbackSession = pendingSignInSession
+                    val access = otpSession.accessToken?.ifBlank { null }
+                        ?: fallbackSession?.accessToken.orEmpty()
+                    if (access.isBlank()) {
+                        pendingSignInSession = null
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                authMode = AuthMode.LOGIN,
+                                errorMessage = "Verification succeeded, but no session was returned. Please sign in again."
+                            )
+                        }
+                        return@onSuccess
+                    }
+                    val refresh = otpSession.refreshToken?.ifBlank { null } ?: fallbackSession?.refreshToken
+                    val user = otpSession.user ?: fallbackSession?.user
+                    val resolvedEmail = user?.email?.ifBlank { null } ?: email
+                    val uid = user?.id?.ifBlank { null }
+                        ?: SecureStorage.sha256Hex(resolvedEmail.lowercase()).take(16)
+                    val userName = user?.fullName?.ifBlank { null }
+                        ?: pendingSignInName.ifBlank { _uiState.value.pendingOtpFullName }
+                        ?: resolvedEmail.substringBefore("@").replaceFirstChar { it.uppercase() }
+                    val userPhone = user?.phone?.ifBlank { null }
+                        ?: pendingSignInPhone.ifBlank { _uiState.value.pendingOtpPhone }
+                    pendingSignInSession = null
+                    pendingSignInEmail = ""
+                    pendingSignInName = ""
+                    pendingSignInPhone = ""
+                    secureStorage.saveSessionTokens(access, refresh, uid, resolvedEmail)
+                    bindUserDatabase(uid)
+                    hydrateOrCreateProfile(uid, resolvedEmail, userName, userPhone)
+                    refreshRemoteData(uid)
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(isLoading = false, errorMessage = friendlyFailure(err, "That code is incorrect or expired."))
+                    }
+                }
+        }
+    }
+
+    fun resendSignInOtp() {
+        val email = _uiState.value.pendingOtpEmail.ifBlank { pendingSignInEmail }
+        if (email.isBlank()) return
+        if (!requireOnline()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
+            SupabaseService.sendEmailOtp(email)
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            otpCountdownNonce = it.otpCountdownNonce + 1,
+                            infoMessage = "A new verification code has been sent to $email."
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(isLoading = false, errorMessage = friendlyFailure(err, "Could not resend code.")) }
+                }
         }
     }
 
@@ -271,11 +382,33 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     }
                 } else {
-                    val uid = session.user?.id?.ifBlank { null }
-                        ?: SecureStorage.sha256Hex(cleanEmail.lowercase()).take(16)
-                    secureStorage.saveSessionTokens(access, session.refreshToken, uid, cleanEmail)
-                    bindUserDatabase(uid)
-                    hydrateOrCreateProfile(uid, cleanEmail, cleanName, normalizedPhone)
+                    // Even when backend returns a session immediately, require email OTP verification
+                    SupabaseService.sendEmailOtp(cleanEmail)
+                        .onSuccess {
+                            pendingSignInSession = session
+                            pendingSignInEmail = cleanEmail
+                            pendingSignInName = cleanName
+                            pendingSignInPhone = normalizedPhone
+                            _uiState.update {
+                                it.copy(
+                                    isLoading = false,
+                                    authMode = AuthMode.SIGN_IN_OTP,
+                                    pendingOtpEmail = cleanEmail,
+                                    pendingOtpFullName = cleanName,
+                                    pendingOtpPhone = normalizedPhone,
+                                    otpCountdownNonce = it.otpCountdownNonce + 1,
+                                    infoMessage = "We sent a verification code to $cleanEmail."
+                                )
+                            }
+                        }
+                        .onFailure { err ->
+                            _uiState.update {
+                                it.copy(
+                                    isLoading = false,
+                                    errorMessage = friendlyFailure(err, "Account created, but we could not send a verification code.")
+                                )
+                            }
+                        }
                 }
             }.onFailure { err ->
                 _uiState.update { it.copy(isLoading = false, errorMessage = friendlyFailure(err, "Sign up failed.")) }

@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import {
   Bell,
   Building2,
+  Camera,
+  CheckCircle2,
   Code2,
   Copy,
   Eye,
@@ -10,6 +12,7 @@ import {
   History,
   Home,
   Lock,
+  LogOut,
   Menu,
   Moon,
   Plus,
@@ -17,6 +20,7 @@ import {
   Shield,
   Smartphone,
   Sun,
+  Trash2,
   Tv,
   Wifi,
   X,
@@ -82,7 +86,7 @@ export function App() {
   const [darkMode, setDarkMode] = useState(false);
   const [stage, setStage] = useState<'auth' | 'create_pin' | 'app'>('auth');
   const [authMode, setAuthMode] = useState<
-    'login' | 'signup' | 'signup_otp' | 'forgot' | 'forgot_otp' | 'reset_password'
+    'login' | 'signin_otp' | 'signup' | 'signup_otp' | 'forgot' | 'forgot_otp' | 'reset_password'
   >('login');
   const [page, setPage] = useState<Page>('home');
   const [billsTab, setBillsTab] = useState<'electricity' | 'cable' | 'education'>('electricity');
@@ -106,6 +110,14 @@ export function App() {
   const [otpInfo, setOtpInfo] = useState<string | null>(null);
   const [recoveryAccessToken, setRecoveryAccessToken] = useState<string | null>(null);
   const [recoveryRefreshToken, setRecoveryRefreshToken] = useState<string | null>(null);
+  const [pendingSignIn, setPendingSignIn] = useState<{
+    accessToken: string;
+    refreshToken: string | null;
+    user?: GatewayUser;
+    email: string;
+    name?: string;
+    phone?: string;
+  } | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
   const [pinHash, setPinHash] = useState('');
   const [newPin, setNewPin] = useState('');
@@ -128,6 +140,8 @@ export function App() {
   const [dailyCalls, setDailyCalls] = useState(0);
   const [topics, setTopics] = useState<ForumTopic[]>(DEFAULT_FORUM_TOPICS);
   const [activeReceipt, setActiveReceipt] = useState<TransactionRecord | null>(null);
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [quickAvatarUrl, setQuickAvatarUrl] = useState('');
   const [toast, setToast] = useState<string | null>(null);
 
   useEffect(() => {
@@ -255,8 +269,26 @@ export function App() {
       if (!res.ok) return showToast(res.error ?? 'Sign up failed.');
 
       if (res.data?.access_token) {
-        setSessionTokens(res.data.access_token, res.data.refresh_token ?? null);
-        enterSignedInUser(res.data.user, cleanEmail, name.trim(), normPhone);
+        const otpRes = await gw('/auth/v1/otp', {
+          method: 'POST',
+          body: { email: cleanEmail, create_user: false },
+          accessToken: '',
+        });
+        if (!otpRes.ok) {
+          return showToast(otpRes.error ?? 'Account created, but could not send verification code.');
+        }
+        setPendingSignIn({
+          accessToken: res.data.access_token,
+          refreshToken: res.data.refresh_token ?? null,
+          user: res.data.user,
+          email: cleanEmail,
+          name: name.trim(),
+          phone: normPhone,
+        });
+        setOtpEmail(cleanEmail);
+        setOtpNonce((n) => n + 1);
+        setOtpInfo(`We sent a verification code to ${cleanEmail}.`);
+        setAuthMode('signin_otp');
       } else {
         // Project requires email confirmation via OTP code
         setOtpEmail(cleanEmail);
@@ -267,19 +299,82 @@ export function App() {
       return;
     }
 
-    // Sign in
+    // Sign in -> verify password, then require email OTP verification code
     const res = await gw<GatewayAuthResponse>('/auth/v1/token', {
       method: 'POST',
       query: { grant_type: 'password' },
       body: { email: cleanEmail, password },
       accessToken: '',
     });
-    setAuthLoading(false);
     if (!res.ok || !res.data?.access_token) {
+      setAuthLoading(false);
       return showToast(res.error ?? 'Invalid email or password.');
     }
-    setSessionTokens(res.data.access_token, res.data.refresh_token ?? null);
-    enterSignedInUser(res.data.user, cleanEmail);
+    const otpRes = await gw('/auth/v1/otp', {
+      method: 'POST',
+      body: { email: cleanEmail, create_user: false },
+      accessToken: '',
+    });
+    setAuthLoading(false);
+    if (!otpRes.ok) {
+      return showToast(otpRes.error ?? 'Could not send sign-in verification code.');
+    }
+    setPendingSignIn({
+      accessToken: res.data.access_token,
+      refreshToken: res.data.refresh_token ?? null,
+      user: res.data.user,
+      email: cleanEmail,
+    });
+    setOtpEmail(cleanEmail);
+    setOtpNonce((n) => n + 1);
+    setOtpInfo(`We sent a verification code to ${cleanEmail}.`);
+    setAuthMode('signin_otp');
+  };
+
+  const handleVerifySignInOtp = async (code: string) => {
+    const targetEmail = otpEmail || pendingSignIn?.email || '';
+    if (!targetEmail) {
+      setAuthMode('login');
+      return showToast('Sign-in session expired. Please sign in again.');
+    }
+    setOtpLoading(true);
+    setOtpError(null);
+    const res = await gw<GatewayAuthResponse>('/auth/v1/verify', {
+      method: 'POST',
+      body: { type: 'email', email: targetEmail, token: code },
+      accessToken: '',
+    });
+    setOtpLoading(false);
+    if (!res.ok) return setOtpError(res.error ?? 'That code is incorrect or expired.');
+    const access = res.data?.access_token || pendingSignIn?.accessToken || '';
+    if (!access) {
+      setPendingSignIn(null);
+      setAuthMode('login');
+      return showToast('Verification succeeded, but no session was returned. Please sign in again.');
+    }
+    const refresh = res.data?.refresh_token ?? pendingSignIn?.refreshToken ?? null;
+    const userObj = res.data?.user ?? pendingSignIn?.user;
+    const fallbackName = pendingSignIn?.name ?? '';
+    const fallbackPhone = pendingSignIn?.phone ?? '';
+    setPendingSignIn(null);
+    setSessionTokens(access, refresh);
+    enterSignedInUser(userObj, targetEmail, fallbackName, fallbackPhone);
+  };
+
+  const handleResendSignInOtp = async () => {
+    const targetEmail = otpEmail || pendingSignIn?.email || '';
+    if (!targetEmail) return;
+    setOtpLoading(true);
+    setOtpError(null);
+    const res = await gw('/auth/v1/otp', {
+      method: 'POST',
+      body: { email: targetEmail, create_user: false },
+      accessToken: '',
+    });
+    setOtpLoading(false);
+    if (!res.ok) return setOtpError(res.error ?? 'Could not resend code.');
+    setOtpNonce((n) => n + 1);
+    setOtpInfo(`A new code was sent to ${targetEmail}.`);
   };
 
   const handleVerifySignUpOtp = async (code: string) => {
@@ -563,6 +658,8 @@ export function App() {
             <p className="relative mt-4 text-sm text-white/90 font-medium">
               {authMode === 'login'
                 ? 'Welcome back. Top up airtime, data & bills in seconds.'
+                : authMode === 'signin_otp'
+                ? 'Enter the verification code sent to your email to sign in.'
                 : authMode === 'signup'
                 ? 'Open your free Dr Data wallet in under a minute.'
                 : authMode === 'signup_otp'
@@ -578,6 +675,8 @@ export function App() {
             <h2 className="text-xl font-bold text-slate-900 dark:text-white">
               {authMode === 'login'
                 ? 'Sign In'
+                : authMode === 'signin_otp'
+                ? 'Verify Sign In'
                 : authMode === 'signup'
                 ? 'Create Account'
                 : authMode === 'signup_otp'
@@ -588,7 +687,18 @@ export function App() {
                 ? 'Enter Reset Code'
                 : 'Choose a New Password'}
             </h2>
-          {authMode === 'signup_otp' ? (
+          {authMode === 'signin_otp' ? (
+            <OtpCodeForm
+              description={`Enter the 6 to 10 digit code sent to ${otpEmail} to finish signing in.`}
+              countdownNonce={otpNonce}
+              loading={otpLoading}
+              error={otpError}
+              info={otpInfo}
+              submitLabel="Verify & Sign In"
+              onVerify={handleVerifySignInOtp}
+              onResend={handleResendSignInOtp}
+            />
+          ) : authMode === 'signup_otp' ? (
             <OtpCodeForm
               description={`Enter the 6 to 10 digit code sent to ${otpEmail}.`}
               countdownNonce={otpNonce}
@@ -759,7 +869,10 @@ export function App() {
             ) : (
               <button
                 type="button"
-                onClick={() => setAuthMode('login')}
+                onClick={() => {
+                  setPendingSignIn(null);
+                  setAuthMode('login');
+                }}
                 className="text-brand font-bold hover:underline"
               >
                 Back to Sign In
@@ -900,6 +1013,28 @@ export function App() {
             >
               <Menu className="w-5 h-5" />
             </button>
+            {user && (
+              <button
+                onClick={() => {
+                  setQuickAvatarUrl(user.avatarUrl?.startsWith('https://') ? user.avatarUrl : '');
+                  setProfileModalOpen(true);
+                }}
+                title="Profile & Security"
+                aria-label="Open profile and security"
+                className="relative w-9 h-9 rounded-full bg-brand-light dark:bg-brand-dark/50 text-brand flex items-center justify-center font-bold text-xs overflow-visible border border-slate-200 dark:border-navy-outline shrink-0"
+              >
+                <span className="w-full h-full rounded-full overflow-hidden flex items-center justify-center">
+                  {user.avatarUrl ? (
+                    <img src={user.avatarUrl} alt={user.fullName} className="w-full h-full object-cover" />
+                  ) : (
+                    user.fullName.charAt(0).toUpperCase()
+                  )}
+                </span>
+                <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-brand text-white flex items-center justify-center border border-white dark:border-navy-surface">
+                  <Camera className="w-2.5 h-2.5" />
+                </span>
+              </button>
+            )}
             <span className="font-bold text-sm sm:text-base capitalize">{page === 'home' ? 'Dashboard' : page}</span>
           </div>
           <div className="flex items-center gap-2">
@@ -924,20 +1059,6 @@ export function App() {
             >
               <Bell className="w-4 h-4" />
             </button>
-            {user && (
-              <button
-                onClick={() => setPage('security')}
-                title="Profile & Security"
-                aria-label="Open profile and security"
-                className="w-8 h-8 rounded-full bg-brand-light dark:bg-brand-dark/50 text-brand flex items-center justify-center font-bold text-xs overflow-hidden border border-slate-200 dark:border-navy-outline"
-              >
-                {user.avatarUrl ? (
-                  <img src={user.avatarUrl} alt={user.fullName} className="w-full h-full object-cover" />
-                ) : (
-                  user.fullName.charAt(0).toUpperCase()
-                )}
-              </button>
-            )}
           </div>
         </header>
 
@@ -1284,6 +1405,197 @@ export function App() {
           {SUPPORT_INFO.footer}
         </footer>
       </div>
+
+      {/* Profile & Security Quick Modal */}
+      {profileModalOpen && user && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-end sm:items-center justify-center p-4"
+          onClick={() => setProfileModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-3xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-16 h-16 rounded-full bg-brand-light dark:bg-brand-dark/50 text-brand flex items-center justify-center font-bold text-xl overflow-hidden border-2 border-brand/30 shrink-0">
+                  {user.avatarUrl ? (
+                    <img src={user.avatarUrl} alt={user.fullName} className="w-full h-full object-cover" />
+                  ) : (
+                    user.fullName.charAt(0).toUpperCase()
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <div className="font-bold text-base truncate">{user.fullName}</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400 truncate">{user.email}</div>
+                  {user.phone && <div className="text-xs text-brand mt-0.5">{user.phone}</div>}
+                </div>
+              </div>
+              <button
+                onClick={() => setProfileModalOpen(false)}
+                className="p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-navy-card"
+                aria-label="Close profile dialog"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex gap-2">
+                <label className="flex-1 cursor-pointer rounded-xl bg-brand hover:bg-brand-dark text-white py-2.5 px-3 text-xs font-semibold flex items-center justify-center gap-1.5 transition">
+                  <Camera className="w-3.5 h-3.5" />
+                  {user.avatarUrl ? 'Change Photo' : 'Add Photo'}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      const reader = new FileReader();
+                      reader.onload = () => {
+                        const img = new Image();
+                        img.onload = () => {
+                          const canvas = document.createElement('canvas');
+                          const maxDim = 512;
+                          const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+                          canvas.width = Math.max(1, Math.round(img.width * scale));
+                          canvas.height = Math.max(1, Math.round(img.height * scale));
+                          const ctx = canvas.getContext('2d');
+                          ctx?.drawImage(img, 0, 0, canvas.width, canvas.height);
+                          const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+                          const had = Boolean(user.avatarUrl);
+                          try {
+                            localStorage.setItem(`drdata_avatar_${user.email.toLowerCase()}`, dataUrl);
+                          } catch {
+                            // Ignore quota errors
+                          }
+                          setUser({ ...user, avatarUrl: dataUrl });
+                          showToast(had ? 'Profile picture updated' : 'Profile picture added');
+                        };
+                        img.src = String(reader.result);
+                      };
+                      reader.readAsDataURL(file);
+                    }}
+                  />
+                </label>
+                {user.avatarUrl && (
+                  <button
+                    onClick={() => {
+                      try {
+                        localStorage.removeItem(`drdata_avatar_${user.email.toLowerCase()}`);
+                      } catch {
+                        // Ignore storage errors
+                      }
+                      setUser({ ...user, avatarUrl: undefined });
+                      setQuickAvatarUrl('');
+                      showToast('Profile picture removed');
+                    }}
+                    className="rounded-xl border border-red-300 dark:border-red-500/40 text-red-600 dark:text-red-400 px-3 py-2.5 text-xs font-semibold flex items-center gap-1"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Remove
+                  </button>
+                )}
+              </div>
+              <div className="flex gap-2">
+                <input
+                  value={quickAvatarUrl}
+                  onChange={(e) => setQuickAvatarUrl(e.target.value)}
+                  placeholder="Or paste https:// image URL"
+                  className="flex-1 rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-3 py-2 text-xs"
+                />
+                <button
+                  disabled={!quickAvatarUrl.trim().startsWith('https://')}
+                  onClick={() => {
+                    const url = quickAvatarUrl.trim();
+                    const had = Boolean(user.avatarUrl);
+                    try {
+                      localStorage.setItem(`drdata_avatar_${user.email.toLowerCase()}`, url);
+                    } catch {
+                      // Ignore quota errors
+                    }
+                    setUser({ ...user, avatarUrl: url });
+                    showToast(had ? 'Profile picture updated' : 'Profile picture added');
+                  }}
+                  className="rounded-xl border border-brand/40 text-brand disabled:opacity-40 px-3 py-2 text-xs font-semibold"
+                >
+                  Save
+                </button>
+              </div>
+            </div>
+
+            <div className="border-t border-slate-200 dark:border-navy-outline pt-3 space-y-2.5">
+              <div className="flex items-center gap-1.5 text-xs font-bold">
+                <Shield className="w-4 h-4 text-brand" />
+                Security Overview
+              </div>
+              <div className="grid grid-cols-3 gap-2 text-[11px]">
+                <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-2">
+                  <div className="flex items-center gap-1 text-slate-500 dark:text-slate-300">
+                    <CheckCircle2 className="w-3 h-3 text-emerald-500" />
+                    PIN
+                  </div>
+                  <div className="font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
+                    {pinHash ? 'Active' : 'Not set'}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-2">
+                  <div className="flex items-center gap-1 text-slate-500 dark:text-slate-300">
+                    <CheckCircle2 className="w-3 h-3 text-emerald-500" />
+                    Email OTP
+                  </div>
+                  <div className="font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">Enabled</div>
+                </div>
+                <div className="rounded-xl bg-slate-500/10 border border-slate-500/20 p-2">
+                  <div className="text-slate-500 dark:text-slate-300">Account</div>
+                  <div className="font-bold mt-0.5">Protected</div>
+                </div>
+              </div>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => {
+                    setProfileModalOpen(false);
+                    setLocked(true);
+                  }}
+                  className="flex-1 rounded-xl border border-slate-300 dark:border-navy-outline py-2.5 text-xs font-semibold flex items-center justify-center gap-1.5"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  Lock Now
+                </button>
+                <button
+                  onClick={() => {
+                    setProfileModalOpen(false);
+                    setPage('security');
+                  }}
+                  className="flex-1 rounded-xl bg-brand hover:bg-brand-dark text-white py-2.5 text-xs font-semibold flex items-center justify-center gap-1.5"
+                >
+                  <Shield className="w-3.5 h-3.5" />
+                  All Security
+                </button>
+              </div>
+              <button
+                onClick={async () => {
+                  setProfileModalOpen(false);
+                  await gw('/auth/v1/logout', { method: 'POST', skipRefresh: true });
+                  clearSessionTokens();
+                  setRecoveryAccessToken(null);
+                  setRecoveryRefreshToken(null);
+                  setPendingSignIn(null);
+                  setUser(null);
+                  setAuthMode('login');
+                  setStage('auth');
+                }}
+                className="w-full py-2 text-xs font-semibold text-red-600 dark:text-red-400 flex items-center justify-center gap-1.5"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Sign Out
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* App Lock Overlay */}
       {locked && (

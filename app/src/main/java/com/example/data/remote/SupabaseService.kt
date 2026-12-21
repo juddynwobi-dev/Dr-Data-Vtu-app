@@ -368,6 +368,22 @@ object SupabaseService {
         Unit
     }
 
+    suspend fun sendEmailOtp(email: String): Result<Unit> = runCatching {
+        val resp = gw(
+            path = "/auth/v1/otp",
+            method = "POST",
+            body = buildJsonObject {
+                put("email", email.trim())
+                put("create_user", false)
+            },
+            bearerTokenOverride = "",
+            allowRefresh = false
+        )
+        if (!resp.isSuccessful) {
+            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Could not send verification code. Please try again."))
+        }
+    }
+
     suspend fun verifyOtp(type: String, email: String, token: String): Result<AuthSessionPayload> = runCatching {
         val cleanToken = token.filter(Char::isDigit)
         val resp = gw(
@@ -717,7 +733,7 @@ object SupabaseService {
         val bankName = if (isDynamic) {
             "Flutterwave MFB"
         } else {
-            pick("bank_name", "bankName", "bank") ?: "Dedicated Virtual Account"
+            pick("bank_name", "bankName", "account_bank_name", "bank") ?: "Dedicated Virtual Account"
         }
         val acctName = if (isDynamic) {
             "Wallet topup"
@@ -732,6 +748,7 @@ object SupabaseService {
         val expiresAt = pick(
             "expires_at",
             "expiresAt",
+            "account_expiration_datetime",
             "expiry_date",
             "expiryDate",
             "expiration"

@@ -46,6 +46,7 @@ enum class AppStage {
 
 enum class AuthMode {
     LOGIN,
+    SIGN_IN_OTP,
     SIGN_UP,
     SIGN_UP_OTP,
     FORGOT_PASSWORD,

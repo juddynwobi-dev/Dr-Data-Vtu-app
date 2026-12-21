@@ -150,6 +150,8 @@ private fun DrDataRoot(viewModel: DrDataViewModel) {
                 state = state,
                 onModeChange = viewModel::setAuthMode,
                 onLogin = viewModel::login,
+                onVerifySignInOtp = viewModel::verifySignInOtp,
+                onResendSignInOtp = viewModel::resendSignInOtp,
                 onSignUp = viewModel::signUp,
                 onVerifySignUpOtp = viewModel::verifySignUpOtp,
                 onResendSignUpOtp = viewModel::resendSignUpOtp,
@@ -178,7 +180,9 @@ private fun DrDataRoot(viewModel: DrDataViewModel) {
                         snackbarHost = {
                             SnackbarHost(
                                 snackbarHost,
-                                modifier = Modifier.padding(bottom = if (showBottomBar) 88.dp else 0.dp)
+                                modifier = Modifier
+                                    .navigationBarsPadding()
+                                    .padding(bottom = if (showBottomBar) 96.dp else 12.dp)
                             )
                         },
                         contentWindowInsets = WindowInsets.statusBars
@@ -206,8 +210,21 @@ private fun DrDataRoot(viewModel: DrDataViewModel) {
                                     onNavigateForum = { navController.navigate(RouteDevForum) },
                                     onNavigateNotifications = { navController.navigate(RouteNotifications) },
                                     onNavigateHistory = { navController.navigate(RouteHistory) },
+                                    onNavigateSecurity = {
+                                        navController.navigate(RouteSecurity) {
+                                            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                            launchSingleTop = true
+                                            restoreState = true
+                                        }
+                                    },
                                     onOpenReceipt = viewModel::openReceipt,
-                                    onCreatePermanentAccount = viewModel::createPermanentAccount
+                                    onCreatePermanentAccount = viewModel::createPermanentAccount,
+                                    onUpdateAvatarUri = viewModel::updateAvatarFromUri,
+                                    onUpdateAvatarUrl = viewModel::updateAvatarFromUrl,
+                                    onRemoveAvatar = viewModel::removeAvatar,
+                                    onUpdatePreference = viewModel::updatePreference,
+                                    onLockAppNow = viewModel::lockAppNow,
+                                    onLogout = viewModel::logout
                                 )
                             }
                             composable<RouteAirtime> {

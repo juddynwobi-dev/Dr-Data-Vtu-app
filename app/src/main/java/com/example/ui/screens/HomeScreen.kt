@@ -30,6 +30,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
@@ -90,6 +91,7 @@ import com.example.R
 import com.example.core.PhoneUtils
 import com.example.core.SupportInfo
 import com.example.data.local.TransactionEntity
+import com.example.ui.components.HomeProfileSecuritySheet
 import com.example.ui.components.ProviderBadge
 import com.example.ui.components.copyText
 import com.example.ui.state.DrDataUiState
@@ -119,12 +121,20 @@ fun HomeDashboardScreen(
     onNavigateForum: () -> Unit,
     onNavigateNotifications: () -> Unit,
     onNavigateHistory: () -> Unit,
+    onNavigateSecurity: () -> Unit,
     onOpenReceipt: (TransactionEntity) -> Unit,
-    onCreatePermanentAccount: (String?) -> Unit
+    onCreatePermanentAccount: (String?) -> Unit,
+    onUpdateAvatarUri: (Uri) -> Unit,
+    onUpdateAvatarUrl: (String) -> Unit,
+    onRemoveAvatar: () -> Unit,
+    onUpdatePreference: (biometric: Boolean?, appLock: Boolean?, notifications: Boolean?) -> Unit,
+    onLockAppNow: () -> Unit,
+    onLogout: () -> Unit
 ) {
     val context = LocalContext.current
     val profile = state.profile
     var showCreatePermDialog by remember { mutableStateOf(false) }
+    var showProfileSheet by remember { mutableStateOf(false) }
     var ninInput by remember { mutableStateOf("") }
     val firstName = profile?.fullName?.trim()?.substringBefore(" ")?.ifBlank { "there" } ?: "there"
     val initials = (profile?.fullName?.trim()?.split(" ")?.take(2)?.mapNotNull { it.firstOrNull()?.uppercaseChar() }?.joinToString("") ?: "DD")
@@ -146,25 +156,50 @@ fun HomeDashboardScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primaryContainer)
-                            .border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), CircleShape),
+                            .clickable { showProfileSheet = true }
+                            .testTag("home_profile_avatar_btn"),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (!profile?.avatarUrl.isNullOrBlank()) {
-                            AsyncImage(
-                                model = profile?.avatarUrl,
-                                contentDescription = "User avatar",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize().clip(CircleShape)
-                            )
-                        } else {
-                            Text(
-                                text = initials,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primaryContainer)
+                                .border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (!profile?.avatarUrl.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = profile?.avatarUrl,
+                                    contentDescription = "Open profile and security",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize().clip(CircleShape)
+                                )
+                            } else {
+                                Text(
+                                    text = initials,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(17.dp)
+                                .align(Alignment.BottomEnd)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary)
+                                .border(1.5.dp, MaterialTheme.colorScheme.background, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CameraAlt,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(10.dp)
                             )
                         }
                     }
@@ -719,6 +754,20 @@ fun HomeDashboardScreen(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
             )
         }
+    }
+
+    if (showProfileSheet) {
+        HomeProfileSecuritySheet(
+            profile = profile,
+            onDismiss = { showProfileSheet = false },
+            onUpdateAvatarUri = onUpdateAvatarUri,
+            onUpdateAvatarUrl = onUpdateAvatarUrl,
+            onRemoveAvatar = onRemoveAvatar,
+            onUpdatePreference = onUpdatePreference,
+            onLockAppNow = onLockAppNow,
+            onOpenFullSecurity = onNavigateSecurity,
+            onLogout = onLogout
+        )
     }
 
     if (state.showFundSheet) {
