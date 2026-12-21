@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Bell,
   Building2,
@@ -27,8 +27,13 @@ import {
   Zap,
 } from 'lucide-react';
 import {
+  calculateCashbackFloor,
   DEFAULT_FORUM_TOPICS,
+  EMPTY_VTU_CATALOG,
+  findAirtimeRate,
+  parseVtuPricesRows,
   type ForumTopic,
+  type LiveVtuCatalog,
   type TransactionRecord,
 } from './lib/catalog';
 import {
@@ -42,6 +47,7 @@ import {
   clearSessionTokens,
   EDGE_FUNCTIONS,
   gw,
+  OFFLINE_MESSAGE,
   parseApiKeyResponse,
   parseVirtualAccountResponse,
   setSessionTokens,
@@ -72,6 +78,7 @@ type Page =
   | 'security';
 
 interface UserState {
+  id?: string;
   fullName: string;
   email: string;
   phone: string;
@@ -125,6 +132,9 @@ export function App() {
 
   const [user, setUser] = useState<UserState | null>(null);
   const [transactions, setTransactions] = useState<TransactionRecord[]>([]);
+  const [vtuCatalog, setVtuCatalog] = useState<LiveVtuCatalog>(EMPTY_VTU_CATALOG);
+  const [isLoadingPrices, setIsLoadingPrices] = useState(false);
+  const [priceError, setPriceError] = useState<string | null>(null);
   const [dynamicAccount, setDynamicAccount] = useState<{
     bank: string;
     number: string;
@@ -172,6 +182,7 @@ export function App() {
       }
     })();
     setUser({
+      id: u?.id,
       fullName: resolvedName,
       email: resolvedEmail,
       phone: resolvedPhone,
@@ -444,6 +455,34 @@ export function App() {
     setOtpInfo('If that email exists, we sent a code');
   };
 
+  const refreshLivePrices = useCallback(async () => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setVtuCatalog(EMPTY_VTU_CATALOG);
+      setPriceError(OFFLINE_MESSAGE);
+      setIsLoadingPrices(false);
+      return;
+    }
+    setIsLoadingPrices(true);
+    setPriceError(null);
+    const res = await gw('/rest/v1/vtu_prices', { query: { select: '*', active: 'eq.true' } });
+    if (!res.ok) {
+      setVtuCatalog(EMPTY_VTU_CATALOG);
+      setPriceError(res.error ?? 'Could not load live VTU prices. Please retry.');
+      setIsLoadingPrices(false);
+      return;
+    }
+    try {
+      const parsed = parseVtuPricesRows(res.data);
+      setVtuCatalog(parsed);
+      setPriceError(null);
+    } catch (err) {
+      setVtuCatalog(EMPTY_VTU_CATALOG);
+      setPriceError(err instanceof Error ? err.message : 'Invalid pricing data from server.');
+    } finally {
+      setIsLoadingPrices(false);
+    }
+  }, []);
+
   const verifyPin = (pin: string) => pin === pinHash;
 
   const executePurchase = async (p: {
@@ -452,24 +491,45 @@ export function App() {
     recipient: string;
     amount: number;
     title: string;
+    serviceId?: string;
+    plan?: string;
+    quantity?: number;
+    cashbackRate?: number;
     customerName?: string;
   }) => {
     if (!user) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      return showToast(OFFLINE_MESSAGE);
+    }
     if (user.walletBalance < p.amount) {
       return showToast('Insufficient wallet balance.');
     }
-    const cashback = Math.round(p.amount * 0.02 * 100) / 100;
+    const normalizedType = p.serviceType.toLowerCase();
+    const isVariableAmount = normalizedType === 'airtime' || normalizedType === 'electricity';
+    if (normalizedType === 'airtime') {
+      const liveMin = findAirtimeRate(vtuCatalog.airtimeRates, p.provider)?.minAmount ?? null;
+      if (liveMin !== null && p.amount < liveMin) {
+        return showToast(`Minimum airtime amount for ${p.provider} is ₦${liveMin.toLocaleString()}.`);
+      }
+    }
+    const cashbackPreview = calculateCashbackFloor(p.amount, (p.cashbackRate ?? 0) * 100);
     const reference = `DRD-${Date.now()}-${Math.floor(100 + Math.random() * 899)}`;
+
+    const body: Record<string, unknown> = {
+      service_type: normalizedType === 'cable_tv' ? 'cable' : normalizedType,
+      provider: p.provider,
+      recipient: p.recipient,
+      reference,
+    };
+    if (p.serviceId) body.service_id = p.serviceId;
+    if (p.plan) body.plan = p.plan;
+    if (p.quantity && p.quantity > 0) body.quantity = p.quantity;
+    // Fixed-price plans are priced strictly on the server from vtu_prices; send amount only for variable services.
+    if (isVariableAmount) body.amount = p.amount;
 
     const res = await gw(EDGE_FUNCTIONS.gsubzVtuServices, {
       method: 'POST',
-      body: {
-        service_type: p.serviceType,
-        provider: p.provider,
-        recipient: p.recipient,
-        amount: p.amount,
-        reference,
-      },
+      body,
     });
     if (!res.ok) {
       return showToast(res.error ?? 'Order failed. Please try again.');
@@ -483,18 +543,32 @@ export function App() {
       provider: p.provider,
       recipient: p.recipient,
       amount: p.amount,
-      discountOrCashback: cashback,
+      discountOrCashback: cashbackPreview,
       status: 'SUCCESS',
       tokenOrDetails,
       customerName: p.customerName,
       title: p.title,
       createdAt: new Date().toLocaleString(),
     };
-    setUser({
-      ...user,
-      walletBalance: user.walletBalance - p.amount,
-      cashbackBalance: user.cashbackBalance + cashback,
-    });
+    // Never add cashback locally — refresh authoritative balances from public.users.
+    if (user.id) {
+      const balRes = await gw<Array<{ wallet_balance?: number; cashback_balance?: number }>>(
+        '/rest/v1/users',
+        { query: { select: 'wallet_balance,cashback_balance', id: `eq.${user.id}` } },
+      );
+      const row = Array.isArray(balRes.data) ? balRes.data[0] : undefined;
+      if (row) {
+        setUser((prev) =>
+          prev
+            ? {
+                ...prev,
+                walletBalance: typeof row.wallet_balance === 'number' ? row.wallet_balance : prev.walletBalance,
+                cashbackBalance: typeof row.cashback_balance === 'number' ? row.cashback_balance : prev.cashbackBalance,
+              }
+            : prev,
+        );
+      }
+    }
     setTransactions((prev) => [tx, ...prev]);
     setDailyCalls((c) => c + 1);
     setActiveReceipt(tx);
@@ -540,23 +614,43 @@ export function App() {
       showToast(`Permanent account created: ${parsed.accountNumber}`);
       return;
     }
-    const vaRes = await gw<Array<{ account_number?: string; bank_name?: string; account_type?: string }>>(
-      '/rest/v1/virtual_accounts',
-      { query: { select: '*' } },
-    );
-    const permRow = Array.isArray(vaRes.data)
-      ? vaRes.data.find((a) => (a.account_type ?? '').toLowerCase() === 'permanent' && a.account_number)
-      : undefined;
-    if (permRow?.account_number) {
-      setUser({
-        ...user,
-        permAccountNumber: permRow.account_number,
-        permBankName: permRow.bank_name || 'Dedicated Virtual Account',
-      });
-      setIsCreatingPermanent(false);
-      setPermanentError(null);
-      showToast(`Permanent account created: ${permRow.account_number}`);
-      return;
+    if (user.id) {
+      const userRowRes = await gw<Array<{ permanent_account_number?: string; va_started_at?: string }>>(
+        '/rest/v1/users',
+        { query: { select: 'permanent_account_number,va_started_at', id: `eq.${user.id}` } },
+      );
+      const userRowAcct = Array.isArray(userRowRes.data)
+        ? userRowRes.data[0]?.permanent_account_number
+        : undefined;
+      if (userRowAcct) {
+        setUser({
+          ...user,
+          permAccountNumber: userRowAcct,
+          permBankName: 'Dedicated Virtual Account',
+        });
+        setIsCreatingPermanent(false);
+        setPermanentError(null);
+        showToast(`Permanent account created: ${userRowAcct}`);
+        return;
+      }
+      const vaRes = await gw<Array<{ account_number?: string; bank_name?: string; account_type?: string }>>(
+        '/rest/v1/virtual_accounts',
+        { query: { select: '*', user_id: `eq.${user.id}` } },
+      );
+      const permRow = Array.isArray(vaRes.data)
+        ? vaRes.data.find((a) => (a.account_type ?? '').toLowerCase() === 'permanent' && a.account_number)
+        : undefined;
+      if (permRow?.account_number) {
+        setUser({
+          ...user,
+          permAccountNumber: permRow.account_number,
+          permBankName: permRow.bank_name || 'Dedicated Virtual Account',
+        });
+        setIsCreatingPermanent(false);
+        setPermanentError(null);
+        showToast(`Permanent account created: ${permRow.account_number}`);
+        return;
+      }
     }
     const msg = parsed.errorMessage ?? 'Server did not return a permanent account number.';
     setIsCreatingPermanent(false);
@@ -1206,15 +1300,23 @@ export function App() {
           )}
 
           {page === 'airtime' && user && (
-            <AirtimeView defaultPhone={user.phone} verifyPin={verifyPin} onPurchase={executePurchase} />
+            <AirtimeView
+              defaultPhone={user.phone}
+              airtimeRates={vtuCatalog.airtimeRates}
+              isLoadingPrices={isLoadingPrices}
+              priceError={priceError}
+              onRefresh={refreshLivePrices}
+              verifyPin={verifyPin}
+              onPurchase={executePurchase}
+            />
           )}
           {page === 'data' && user && (
             <DataView
               defaultPhone={user.phone}
-              onRefresh={async () => {
-                const res = await gw('/rest/v1/vtu_prices', { query: { select: '*' } });
-                showToast(res.ok ? 'Live prices refreshed' : res.error ?? 'Could not refresh catalog');
-              }}
+              plans={vtuCatalog.dataPlans}
+              isLoadingPrices={isLoadingPrices}
+              priceError={priceError}
+              onRefresh={refreshLivePrices}
               verifyPin={verifyPin}
               onPurchase={executePurchase}
             />
@@ -1222,10 +1324,12 @@ export function App() {
           {page === 'bills' && (
             <BillsView
               initialTab={billsTab}
-              onRefresh={async () => {
-                const res = await gw('/rest/v1/vtu_prices', { query: { select: '*' } });
-                showToast(res.ok ? 'Provider pricing refreshed' : res.error ?? 'Could not refresh pricing');
-              }}
+              cablePlans={vtuCatalog.cablePlans}
+              examProducts={vtuCatalog.examProducts}
+              electricityRates={vtuCatalog.electricityRates}
+              isLoadingPrices={isLoadingPrices}
+              priceError={priceError}
+              onRefresh={refreshLivePrices}
               verifyPin={verifyPin}
               onPurchase={executePurchase}
             />

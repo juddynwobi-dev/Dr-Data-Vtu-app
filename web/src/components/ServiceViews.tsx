@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { gw, type GatewayUser } from '../lib/gateway';
+import { gw, OFFLINE_MESSAGE, type GatewayUser } from '../lib/gateway';
 import {
   Building2,
   Camera,
@@ -12,18 +12,23 @@ import {
   RefreshCw,
   Send,
   Trash2,
+  WifiOff,
 } from 'lucide-react';
 import {
+  airtimeServiceId,
   BANKING_APPS,
   CABLE_PROVIDERS,
-  DEFAULT_CABLE_PLANS,
-  DEFAULT_DATA_PLANS,
-  DEFAULT_EXAM_PRODUCTS,
+  calculateCashbackFloor,
   DISCOS,
+  findAirtimeRate,
+  findElectricityRate,
   TELECOMS,
+  type CablePlan,
   type DataPlan,
+  type ExamProduct,
   type ForumTopic,
   type TransactionRecord,
+  type VariableServiceRate,
 } from '../lib/catalog';
 import {
   detectNetworkFromPhone,
@@ -40,14 +45,71 @@ interface PurchasePayload {
   recipient: string;
   amount: number;
   title: string;
+  serviceId?: string;
+  plan?: string;
+  quantity?: number;
+  cashbackRate?: number;
   customerName?: string;
 }
 
+const formatPct = (pct: number) => (Number.isInteger(pct) ? `${pct}%` : `${pct}%`);
+
+const PriceLoadingCard: React.FC<{ label?: string }> = ({ label = 'Loading live prices...' }) => (
+  <div className="rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-6 flex items-center justify-center gap-3 text-sm text-slate-500">
+    <RefreshCw className="w-4 h-4 animate-spin text-brand" />
+    <span>{label}</span>
+  </div>
+);
+
+const isOfflineMessage = (message: string | null | undefined): boolean => {
+  if (!message) return false;
+  const m = message.toLowerCase();
+  return m.includes('internet') || m.includes('network') || m.includes('offline') || m.includes('connection');
+};
+
+const PriceErrorCard: React.FC<{ message: string; onRetry: () => void; isOffline?: boolean }> = ({
+  message,
+  onRetry,
+  isOffline,
+}) => {
+  const showOfflineIcon = isOffline ?? isOfflineMessage(message);
+  return (
+    <div className="rounded-2xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 p-5 text-center space-y-3">
+      {showOfflineIcon && <WifiOff className="w-6 h-6 mx-auto text-red-600 dark:text-red-400" />}
+      <p className="text-sm text-red-700 dark:text-red-300">{message}</p>
+      <button
+        type="button"
+        onClick={onRetry}
+        className="inline-flex items-center gap-2 rounded-xl bg-brand hover:bg-brand-dark text-white px-4 py-2 text-xs font-semibold"
+      >
+        <RefreshCw className="w-3.5 h-3.5" /> Retry
+      </button>
+    </div>
+  );
+};
+
+const PriceEmptyCard: React.FC<{ message: string; onRetry: () => void }> = ({ message, onRetry }) => (
+  <div className="rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-5 text-center space-y-3">
+    <p className="text-sm text-slate-500">{message}</p>
+    <button
+      type="button"
+      onClick={onRetry}
+      className="inline-flex items-center gap-2 rounded-xl border border-slate-300 dark:border-navy-outline px-4 py-2 text-xs font-semibold"
+    >
+      <RefreshCw className="w-3.5 h-3.5" /> Refresh Prices
+    </button>
+  </div>
+);
+
 export const AirtimeView: React.FC<{
   defaultPhone: string;
+  airtimeRates: VariableServiceRate[];
+  isLoadingPrices: boolean;
+  priceError: string | null;
+  onRefresh: () => void;
   verifyPin: (pin: string) => boolean;
   onPurchase: (p: PurchasePayload) => void;
-}> = ({ defaultPhone, verifyPin, onPurchase }) => {
+}> = ({ defaultPhone, airtimeRates, isLoadingPrices, priceError, onRefresh, verifyPin, onPurchase }) => {
   const [phone, setPhone] = useState(defaultPhone);
   const detected = useMemo(() => detectNetworkFromPhone(phone), [phone]);
   const [manualNetwork, setManualNetwork] = useState<string>(
@@ -57,17 +119,43 @@ export const AirtimeView: React.FC<{
   const [amount, setAmount] = useState('500');
   const [confirmOpen, setConfirmOpen] = useState(false);
 
+  useEffect(() => {
+    onRefresh();
+  }, [onRefresh]);
+
+  const liveRate = useMemo(() => findAirtimeRate(airtimeRates, network), [airtimeRates, network]);
+  const cashbackPercent = !priceError && liveRate?.cashbackPercent != null ? liveRate.cashbackPercent : null;
+  const cashbackRate = (cashbackPercent ?? 0) / 100;
+  const minAmount = liveRate?.minAmount ?? null;
   const numericAmount = Number(amount) || 0;
-  const valid = isValidNigerianPhone(phone) && numericAmount >= 50;
+  const belowMinAmount = minAmount !== null && numericAmount > 0 && numericAmount < minAmount;
+  const amountValid = minAmount !== null ? numericAmount >= minAmount : numericAmount >= 50;
+  const cashbackAmount = cashbackPercent !== null ? calculateCashbackFloor(numericAmount, cashbackPercent) : 0;
+  const valid = isValidNigerianPhone(phone) && amountValid;
 
   return (
     <div className="max-w-2xl space-y-6">
-      <div>
-        <h2 className="text-2xl font-bold">Buy Airtime</h2>
-        <p className="text-sm text-slate-500 dark:text-slate-400">
-          Instant recharge with 2% cashback credited to your wallet.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-2xl font-bold">Buy Airtime</h2>
+          <p className="text-sm text-slate-500 dark:text-slate-400">
+            {isLoadingPrices && !liveRate
+              ? 'Loading live cashback rate...'
+              : cashbackPercent !== null && cashbackPercent > 0
+                ? `Instant recharge with ${formatPct(cashbackPercent)} live cashback.`
+                : 'Instant airtime recharge.'}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onRefresh}
+          className="inline-flex items-center gap-2 rounded-xl border border-slate-300 dark:border-navy-outline px-4 py-2 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-navy-card"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${isLoadingPrices ? 'animate-spin' : ''}`} /> Refresh
+        </button>
       </div>
+
+      {priceError && <PriceErrorCard message={priceError} onRetry={onRefresh} />}
 
       <form
         onSubmit={(e) => {
@@ -120,11 +208,25 @@ export const AirtimeView: React.FC<{
           <label className="text-xs font-semibold text-slate-500">Amount (₦)</label>
           <input
             type="number"
-            min={50}
+            min={minAmount ?? 50}
             value={amount}
             onChange={(e) => setAmount(e.target.value)}
-            className="mt-1.5 w-full rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-4 py-3 text-sm font-tabular focus:outline-none focus:ring-2 focus:ring-brand"
+            className={`mt-1.5 w-full rounded-xl border bg-transparent px-4 py-3 text-sm font-tabular focus:outline-none focus:ring-2 ${
+              belowMinAmount
+                ? 'border-red-500 focus:ring-red-500'
+                : 'border-slate-300 dark:border-navy-outline focus:ring-brand'
+            }`}
           />
+          {belowMinAmount && minAmount !== null && (
+            <p className="mt-1.5 text-xs text-red-600 dark:text-red-400">
+              Minimum amount for {network} is {formatNaira(minAmount)}.
+            </p>
+          )}
+          {!belowMinAmount && minAmount !== null && (
+            <p className="mt-1.5 text-xs text-slate-500">
+              Minimum: {formatNaira(minAmount)}
+            </p>
+          )}
           <div className="flex flex-wrap gap-2 mt-2.5">
             {[100, 200, 500, 1000, 2000, 5000].map((p) => (
               <button
@@ -148,12 +250,16 @@ export const AirtimeView: React.FC<{
             <span className="text-slate-500">Normalized Number</span>
             <span className="font-mono font-semibold">{normalizeNigerianPhone(phone) || '—'}</span>
           </div>
-          <div className="flex justify-between">
-            <span className="text-slate-500">Cashback (2%)</span>
-            <span className="text-blue-600 dark:text-violet-300 font-semibold">
-              +{formatNaira(numericAmount * 0.02)}
-            </span>
-          </div>
+          {cashbackPercent !== null && (
+            <div className="flex justify-between">
+              <span className="text-slate-500">
+                Cashback ({formatPct(cashbackPercent)})
+              </span>
+              <span className="text-blue-600 dark:text-violet-300 font-semibold">
+                +{formatNaira(cashbackAmount)}
+              </span>
+            </div>
+          )}
         </div>
 
         <button
@@ -177,8 +283,10 @@ export const AirtimeView: React.FC<{
             onPurchase({
               serviceType: 'AIRTIME',
               provider: network,
+              serviceId: liveRate?.serviceId || airtimeServiceId(network),
               recipient: normalizeNigerianPhone(phone),
               amount: numericAmount,
+              cashbackRate,
               title: `${network} Airtime`,
             });
           }}
@@ -190,21 +298,70 @@ export const AirtimeView: React.FC<{
 
 export const DataView: React.FC<{
   defaultPhone: string;
-  plans?: DataPlan[];
+  plans: DataPlan[];
+  isLoadingPrices: boolean;
+  priceError: string | null;
   onRefresh: () => void;
   verifyPin: (pin: string) => boolean;
   onPurchase: (p: PurchasePayload) => void;
-}> = ({ defaultPhone, plans = DEFAULT_DATA_PLANS, onRefresh, verifyPin, onPurchase }) => {
+}> = ({ defaultPhone, plans, isLoadingPrices, priceError, onRefresh, verifyPin, onPurchase }) => {
   const [phone, setPhone] = useState(defaultPhone);
   const detected = useMemo(() => detectNetworkFromPhone(phone), [phone]);
   const [manualNetwork, setManualNetwork] = useState(detectNetworkFromPhone(defaultPhone) ?? 'MTN');
   const network = detected ?? manualNetwork;
   const [category, setCategory] = useState('All');
   const [pendingPlan, setPendingPlan] = useState<DataPlan | null>(null);
+  const [isOffline, setIsOffline] = useState(
+    () => (typeof navigator !== 'undefined' ? !navigator.onLine : false),
+  );
+  const [offlineNotice, setOfflineNotice] = useState<string | null>(null);
 
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsOffline(false);
+      setOfflineNotice(null);
+    };
+    const handleOffline = () => {
+      setIsOffline(true);
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
+  const handleRefresh = () => {
+    setOfflineNotice(null);
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setIsOffline(true);
+    } else {
+      setIsOffline(false);
+    }
+    onRefresh();
+  };
+
+  useEffect(() => {
+    handleRefresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onRefresh]);
+
+  const isOnlineWithLiveData = !isOffline && !priceError && !isLoadingPrices;
   const networkPlans = plans.filter((p) => p.network.toLowerCase() === network.toLowerCase());
-  const categories = ['All', ...Array.from(new Set(networkPlans.map((p) => p.category)))];
-  const visible = category === 'All' ? networkPlans : networkPlans.filter((p) => p.category === category);
+  const categories = useMemo(() => {
+    if (!isOnlineWithLiveData) return [];
+    const base = Array.from(new Set(networkPlans.map((p) => p.category)));
+    // Only 9mobile includes a Daily category when online even if vtu_prices has no Daily rows.
+    if (network.toLowerCase() === '9mobile' && !base.some((c) => c.toLowerCase() === 'daily')) {
+      base.unshift('Daily');
+    }
+    return ['All', ...base];
+  }, [networkPlans, network, isOnlineWithLiveData]);
+  const visible =
+    category === 'All'
+      ? networkPlans
+      : networkPlans.filter((p) => p.category.toLowerCase() === category.toLowerCase());
 
   return (
     <div className="space-y-5">
@@ -214,10 +371,10 @@ export const DataView: React.FC<{
           <p className="text-sm text-slate-500 dark:text-slate-400">Live rates with instant delivery</p>
         </div>
         <button
-          onClick={onRefresh}
+          onClick={handleRefresh}
           className="inline-flex items-center gap-2 rounded-xl border border-slate-300 dark:border-navy-outline px-4 py-2 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-navy-card"
         >
-          <RefreshCw className="w-3.5 h-3.5" /> Refresh Prices
+          <RefreshCw className={`w-3.5 h-3.5 ${isLoadingPrices ? 'animate-spin' : ''}`} /> Refresh Prices
         </button>
       </div>
 
@@ -254,47 +411,82 @@ export const DataView: React.FC<{
           </div>
         </div>
 
-        <div className="flex flex-wrap gap-2">
-          {categories.map((c) => (
+        {categories.length > 1 && (
+          <div className="flex flex-wrap gap-2">
+            {categories.map((c) => (
+              <button
+                key={c}
+                onClick={() => setCategory(c)}
+                className={`px-3 py-1.5 rounded-full text-xs font-semibold ${
+                  category === c
+                    ? 'bg-brand text-white'
+                    : 'bg-slate-100 dark:bg-navy-card text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {c}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {offlineNotice && !priceError && !isOffline && (
+        <PriceErrorCard message={offlineNotice} onRetry={handleRefresh} isOffline />
+      )}
+
+      {isLoadingPrices && plans.length === 0 ? (
+        <PriceLoadingCard label={`Loading live ${network} data plans...`} />
+      ) : priceError ? (
+        <PriceErrorCard
+          message={priceError}
+          onRetry={handleRefresh}
+          isOffline={isOffline || isOfflineMessage(priceError)}
+        />
+      ) : isOffline ? (
+        <PriceErrorCard message={OFFLINE_MESSAGE} onRetry={handleRefresh} isOffline />
+      ) : visible.length === 0 ? (
+        <PriceEmptyCard
+          message={
+            network.toLowerCase() === '9mobile' && category.toLowerCase() === 'daily'
+              ? 'No data plans available'
+              : `No data plans available for ${network}.`
+          }
+          onRetry={handleRefresh}
+        />
+      ) : (
+        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          {visible.map((plan) => (
             <button
-              key={c}
-              onClick={() => setCategory(c)}
-              className={`px-3 py-1.5 rounded-full text-xs font-semibold ${
-                category === c
-                  ? 'bg-brand text-white'
-                  : 'bg-slate-100 dark:bg-navy-card text-slate-600 dark:text-slate-300'
-              }`}
+              key={plan.id}
+              onClick={() => {
+                if (typeof navigator !== 'undefined' && !navigator.onLine) {
+                  setIsOffline(true);
+                  setOfflineNotice(OFFLINE_MESSAGE);
+                  return;
+                }
+                if (isValidNigerianPhone(phone)) {
+                  setOfflineNotice(null);
+                  setPendingPlan(plan);
+                }
+              }}
+              className="text-left rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline hover:border-brand p-4 flex items-center justify-between gap-3 transition"
             >
-              {c}
+              <div className="flex items-center gap-3">
+                <ProviderBadge code={plan.network} size="md" />
+                <div>
+                  <div className="font-bold text-sm">
+                    {plan.network} {plan.sizeLabel}
+                  </div>
+                  <div className="text-xs text-slate-500">
+                    {plan.category} • {plan.validity}
+                  </div>
+                </div>
+              </div>
+              <div className="font-bold text-brand font-tabular">{formatNaira(plan.price)}</div>
             </button>
           ))}
         </div>
-      </div>
-
-      <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
-        {visible.map((plan) => (
-          <button
-            key={plan.id}
-            onClick={() => {
-              if (isValidNigerianPhone(phone)) setPendingPlan(plan);
-            }}
-            className="text-left rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline hover:border-brand p-4 flex items-center justify-between gap-3 transition"
-          >
-            <div className="flex items-center gap-3">
-              <ProviderBadge code={plan.network} size="md" />
-              <div>
-                <div className="font-bold text-sm">
-                  {plan.network} {plan.sizeLabel}
-                </div>
-                <div className="text-xs text-slate-500">
-                  {plan.category} • {plan.validity}
-                </div>
-              </div>
-            </div>
-            <div className="font-bold text-brand font-tabular">{formatNaira(plan.price)}</div>
-          </button>
-        ))}
-      </div>
+      )}
 
       {pendingPlan && (
         <PinConfirmModal
@@ -309,8 +501,11 @@ export const DataView: React.FC<{
             onPurchase({
               serviceType: 'DATA',
               provider: p.network,
+              serviceId: p.serviceId,
+              plan: p.plan,
               recipient: normalizeNigerianPhone(phone),
               amount: p.price,
+              cashbackRate: p.cashbackPercent / 100,
               title: `${p.network} ${p.sizeLabel}`,
             });
           }}
@@ -322,10 +517,25 @@ export const DataView: React.FC<{
 
 export const BillsView: React.FC<{
   initialTab?: 'electricity' | 'cable' | 'education';
+  cablePlans: CablePlan[];
+  examProducts: ExamProduct[];
+  electricityRates: VariableServiceRate[];
+  isLoadingPrices: boolean;
+  priceError: string | null;
   onRefresh: () => void;
   verifyPin: (pin: string) => boolean;
   onPurchase: (p: PurchasePayload) => void;
-}> = ({ initialTab = 'electricity', onRefresh, verifyPin, onPurchase }) => {
+}> = ({
+  initialTab = 'electricity',
+  cablePlans,
+  examProducts,
+  electricityRates,
+  isLoadingPrices,
+  priceError,
+  onRefresh,
+  verifyPin,
+  onPurchase,
+}) => {
   const [tab, setTab] = useState(initialTab);
   const [disco, setDisco] = useState('IKEDC');
   const [meter, setMeter] = useState('');
@@ -337,11 +547,29 @@ export const BillsView: React.FC<{
   const [smartcard, setSmartcard] = useState('');
   const [validatedCableName, setValidatedCableName] = useState<string | null>(null);
 
-  const [examCode, setExamCode] = useState('WAEC');
+  const [selectedExamId, setSelectedExamId] = useState<string | null>(null);
   const [examQty, setExamQty] = useState(1);
   const [jambCode, setJambCode] = useState('');
 
   const [pending, setPending] = useState<PurchasePayload | null>(null);
+
+  useEffect(() => {
+    onRefresh();
+  }, [tab, onRefresh]);
+
+  const liveElecRate = useMemo(() => findElectricityRate(electricityRates, disco), [electricityRates, disco]);
+  const elecCashbackPercent = liveElecRate?.cashbackPercent ?? 0;
+  const elecCashbackRate = elecCashbackPercent / 100;
+  const elecNumeric = Number(elecAmount) || 0;
+
+  const visibleCablePlans = useMemo(
+    () => cablePlans.filter((p) => p.provider.toLowerCase() === cableProv.toLowerCase()),
+    [cablePlans, cableProv],
+  );
+  const selectedExam = useMemo(
+    () => examProducts.find((x) => x.id === selectedExamId) ?? examProducts[0] ?? null,
+    [examProducts, selectedExamId],
+  );
 
   return (
     <div className="space-y-5 max-w-3xl">
@@ -354,7 +582,7 @@ export const BillsView: React.FC<{
           onClick={onRefresh}
           className="inline-flex items-center gap-2 rounded-xl border border-slate-300 dark:border-navy-outline px-4 py-2 text-xs font-semibold"
         >
-          <RefreshCw className="w-3.5 h-3.5" /> Refresh Prices
+          <RefreshCw className={`w-3.5 h-3.5 ${isLoadingPrices ? 'animate-spin' : ''}`} /> Refresh Prices
         </button>
       </div>
 
@@ -374,6 +602,7 @@ export const BillsView: React.FC<{
 
       {tab === 'electricity' && (
         <div className="rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-6 space-y-4">
+          {priceError && <PriceErrorCard message={priceError} onRetry={onRefresh} />}
           <div className="flex flex-wrap gap-2">
             {DISCOS.map((d) => (
               <button
@@ -424,21 +653,33 @@ export const BillsView: React.FC<{
             placeholder="Amount (minimum ₦500)"
             className="w-full rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-4 py-2.5 text-sm font-tabular"
           />
+          <div className="rounded-xl bg-slate-50 dark:bg-navy-card p-3.5 text-xs space-y-1">
+            <div className="flex justify-between">
+              <span className="text-slate-500">
+                {elecCashbackPercent > 0 ? `Cashback (${formatPct(elecCashbackPercent)})` : 'Cashback'}
+              </span>
+              <span className="text-blue-600 dark:text-violet-300 font-semibold">
+                +{formatNaira(elecNumeric * elecCashbackRate)}
+              </span>
+            </div>
+          </div>
           <button
-            disabled={meter.length < 6 || Number(elecAmount) < 500}
+            disabled={meter.length < 6 || elecNumeric < 500}
             onClick={() =>
               setPending({
                 serviceType: 'ELECTRICITY',
                 provider: disco,
+                serviceId: liveElecRate?.serviceId || disco.toLowerCase(),
                 recipient: meter,
-                amount: Number(elecAmount),
+                amount: elecNumeric,
+                cashbackRate: elecCashbackRate,
                 title: `${disco} ${meterType}`,
                 customerName: validatedMeterName ?? 'Meter Customer',
               })
             }
             className="w-full rounded-xl bg-brand disabled:opacity-50 text-white py-3 text-sm font-semibold"
           >
-            Pay {formatNaira(Number(elecAmount) || 0)}
+            Pay {formatNaira(elecNumeric)}
           </button>
         </div>
       )}
@@ -474,92 +715,119 @@ export const BillsView: React.FC<{
             </button>
           </div>
           {validatedCableName && <p className="text-xs font-semibold text-blue-600 dark:text-blue-400">{validatedCableName}</p>}
-          <div className="grid sm:grid-cols-2 gap-3">
-            {DEFAULT_CABLE_PLANS.filter((p) => p.provider === cableProv).map((p) => (
-              <button
-                key={p.id}
-                disabled={smartcard.length < 6}
-                onClick={() =>
-                  setPending({
-                    serviceType: 'CABLE_TV',
-                    provider: cableProv,
-                    recipient: smartcard,
-                    amount: p.price,
-                    title: p.name,
-                    customerName: validatedCableName ?? 'Cable Subscriber',
-                  })
-                }
-                className="rounded-xl border border-slate-200 dark:border-navy-outline hover:border-brand disabled:opacity-50 p-4 flex justify-between items-center"
-              >
-                <span className="font-semibold text-sm">{p.name}</span>
-                <span className="font-bold text-brand font-tabular">{formatNaira(p.price)}</span>
-              </button>
-            ))}
-          </div>
+          {isLoadingPrices && cablePlans.length === 0 ? (
+            <PriceLoadingCard label={`Loading live ${cableProv} bouquets...`} />
+          ) : priceError ? (
+            <PriceErrorCard message={priceError} onRetry={onRefresh} />
+          ) : visibleCablePlans.length === 0 ? (
+            <PriceEmptyCard message={`No active ${cableProv} plans found.`} onRetry={onRefresh} />
+          ) : (
+            <div className="grid sm:grid-cols-2 gap-3">
+              {visibleCablePlans.map((p) => (
+                <button
+                  key={p.id}
+                  disabled={smartcard.length < 6}
+                  onClick={() =>
+                    setPending({
+                      serviceType: 'CABLE_TV',
+                      provider: p.provider,
+                      serviceId: p.serviceId,
+                      plan: p.plan,
+                      recipient: smartcard,
+                      amount: p.price,
+                      cashbackRate: p.cashbackPercent / 100,
+                      title: p.name,
+                      customerName: validatedCableName ?? 'Cable Subscriber',
+                    })
+                  }
+                  className="rounded-xl border border-slate-200 dark:border-navy-outline hover:border-brand disabled:opacity-50 p-4 flex justify-between items-center"
+                >
+                  <span className="font-semibold text-sm">{p.name}</span>
+                  <span className="font-bold text-brand font-tabular">{formatNaira(p.price)}</span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
       {tab === 'education' && (
         <div className="rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-6 space-y-4">
-          <div className="grid sm:grid-cols-2 gap-3">
-            {DEFAULT_EXAM_PRODUCTS.map((ex) => (
-              <button
-                key={ex.code}
-                onClick={() => setExamCode(ex.code)}
-                className={`text-left rounded-xl border p-4 flex items-center justify-between gap-3 ${
-                  examCode === ex.code ? 'border-brand bg-brand-light/60 dark:bg-brand-dark/30' : 'border-slate-200 dark:border-navy-outline'
-                }`}
-              >
-                <div className="flex items-center gap-3">
-                  <ProviderBadge code={ex.code} size="md" active={examCode === ex.code} />
-                  <div>
-                    <div className="font-bold text-sm">{ex.name}</div>
-                    <div className="text-xs text-slate-500">{ex.description}</div>
-                  </div>
+          {isLoadingPrices && examProducts.length === 0 ? (
+            <PriceLoadingCard label="Loading live exam PIN prices..." />
+          ) : priceError ? (
+            <PriceErrorCard message={priceError} onRetry={onRefresh} />
+          ) : examProducts.length === 0 ? (
+            <PriceEmptyCard message="No active exam PIN products found." onRetry={onRefresh} />
+          ) : (
+            <>
+              <div className="grid sm:grid-cols-2 gap-3">
+                {examProducts.map((ex) => (
+                  <button
+                    key={ex.id}
+                    onClick={() => setSelectedExamId(ex.id)}
+                    className={`text-left rounded-xl border p-4 flex items-center justify-between gap-3 ${
+                      selectedExam?.id === ex.id ? 'border-brand bg-brand-light/60 dark:bg-brand-dark/30' : 'border-slate-200 dark:border-navy-outline'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3">
+                      <ProviderBadge code={ex.code} size="md" active={selectedExam?.id === ex.id} />
+                      <div>
+                        <div className="font-bold text-sm">{ex.name}</div>
+                        <div className="text-xs text-slate-500">{ex.description}</div>
+                      </div>
+                    </div>
+                    <div className="font-bold text-brand font-tabular">{formatNaira(ex.price)}</div>
+                  </button>
+                ))}
+              </div>
+              {selectedExam?.code === 'JAMB' && (
+                <input
+                  value={jambCode}
+                  onChange={(e) => setJambCode(e.target.value)}
+                  placeholder="JAMB Profile Code"
+                  className="w-full rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-4 py-2.5 text-sm font-mono"
+                />
+              )}
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-semibold">Quantity</span>
+                <div className="flex gap-2">
+                  {[1, 2, 3, 5].map((q) => (
+                    <button
+                      key={q}
+                      onClick={() => setExamQty(q)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${
+                        examQty === q ? 'bg-brand text-white' : 'bg-slate-100 dark:bg-navy-card'
+                      }`}
+                    >
+                      x{q}
+                    </button>
+                  ))}
                 </div>
-                <div className="font-bold text-brand font-tabular">{formatNaira(ex.price)}</div>
-              </button>
-            ))}
-          </div>
-          {examCode === 'JAMB' && (
-            <input
-              value={jambCode}
-              onChange={(e) => setJambCode(e.target.value)}
-              placeholder="JAMB Profile Code"
-              className="w-full rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-4 py-2.5 text-sm font-mono"
-            />
-          )}
-          <div className="flex items-center justify-between">
-            <span className="text-sm font-semibold">Quantity</span>
-            <div className="flex gap-2">
-              {[1, 2, 3, 5].map((q) => (
+              </div>
+              {selectedExam && (
                 <button
-                  key={q}
-                  onClick={() => setExamQty(q)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${
-                    examQty === q ? 'bg-brand text-white' : 'bg-slate-100 dark:bg-navy-card'
-                  }`}
+                  disabled={selectedExam.code === 'JAMB' && !jambCode.trim()}
+                  onClick={() =>
+                    setPending({
+                      serviceType: 'EDUCATION',
+                      provider: selectedExam.code,
+                      serviceId: selectedExam.serviceId,
+                      plan: selectedExam.plan,
+                      quantity: examQty,
+                      recipient: jambCode || selectedExam.code,
+                      amount: selectedExam.price * examQty,
+                      cashbackRate: selectedExam.cashbackPercent / 100,
+                      title: `${selectedExam.code} Exam PIN (x${examQty})`,
+                    })
+                  }
+                  className="w-full rounded-xl bg-brand disabled:opacity-50 text-white py-3 text-sm font-semibold"
                 >
-                  x{q}
+                  Buy {selectedExam.code} (x{examQty}) • {formatNaira(selectedExam.price * examQty)}
                 </button>
-              ))}
-            </div>
-          </div>
-          <button
-            onClick={() => {
-              const ex = DEFAULT_EXAM_PRODUCTS.find((x) => x.code === examCode)!;
-              setPending({
-                serviceType: 'EDUCATION',
-                provider: ex.code,
-                recipient: jambCode || ex.code,
-                amount: ex.price * examQty,
-                title: `${ex.code} Exam PIN (x${examQty})`,
-              });
-            }}
-            className="w-full rounded-xl bg-brand text-white py-3 text-sm font-semibold"
-          >
-            Buy {examCode} (x{examQty})
-          </button>
+              )}
+            </>
+          )}
         </div>
       )}
 

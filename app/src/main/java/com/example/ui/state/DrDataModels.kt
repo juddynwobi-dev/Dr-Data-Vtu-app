@@ -4,6 +4,7 @@ import com.example.core.CablePlan
 import com.example.core.DataPlan
 import com.example.core.ExamProduct
 import com.example.core.ProviderCatalog
+import com.example.core.VariableServiceRate
 import com.example.data.local.BeneficiaryEntity
 import com.example.data.local.TransactionEntity
 import com.example.data.local.UserProfileEntity
@@ -83,9 +84,13 @@ data class DrDataUiState(
     val meterBeneficiaries: List<BeneficiaryEntity> = emptyList(),
     val smartcardBeneficiaries: List<BeneficiaryEntity> = emptyList(),
     val examBeneficiaries: List<BeneficiaryEntity> = emptyList(),
-    val dataPlans: List<DataPlan> = ProviderCatalog.defaultDataPlans,
-    val cablePlans: List<CablePlan> = ProviderCatalog.defaultCablePlans,
-    val examProducts: List<ExamProduct> = ProviderCatalog.defaultExamProducts,
+    val dataPlans: List<DataPlan> = emptyList(),
+    val cablePlans: List<CablePlan> = emptyList(),
+    val examProducts: List<ExamProduct> = emptyList(),
+    val airtimeRates: List<VariableServiceRate> = emptyList(),
+    val electricityRates: List<VariableServiceRate> = emptyList(),
+    val priceSyncError: String? = null,
+    val pricesLoadedOnce: Boolean = false,
     val selectedTxFilter: TxFilter = TxFilter.ALL,
     val notifications: List<AppNotification> = emptyList(),
     val activeReceipt: TransactionEntity? = null,
@@ -97,7 +102,7 @@ data class DrDataUiState(
     val rateLimitPerMin: Int = 120,
     val forumTopics: List<ForumTopic> = defaultForumTopics(),
     val activeForumCategory: String = "All",
-    val lastPriceSyncLabel: String = "Live catalog ready",
+    val lastPriceSyncLabel: String = "Loading live prices...",
     val pendingOtpEmail: String = "",
     val pendingOtpFullName: String = "",
     val pendingOtpPhone: String = "",
@@ -117,6 +122,23 @@ data class DrDataUiState(
 ) {
     val unreadNotificationsCount: Int
         get() = notifications.count { !it.isRead }
+
+    fun airtimeRateFor(network: String): VariableServiceRate? {
+        val targetServiceId = ProviderCatalog.airtimeServiceId(network)
+        return airtimeRates.firstOrNull {
+            it.serviceId.trim().equals(targetServiceId, ignoreCase = true)
+        }
+    }
+
+    fun electricityRateFor(disco: String): VariableServiceRate? {
+        val norm = ProviderCatalog.normalizeDiscoCode(disco)
+        return electricityRates.firstOrNull {
+            it.provider.equals(norm, true) || it.serviceId.equals(disco, true) ||
+                ProviderCatalog.normalizeDiscoCode(it.serviceId).equals(norm, true)
+        } ?: electricityRates.firstOrNull {
+            it.provider.isBlank() || it.serviceId.equals("electricity", true) || it.serviceId.equals("all", true)
+        } ?: electricityRates.firstOrNull()
+    }
 
     val filteredTransactions: List<TransactionEntity>
         get() = if (selectedTxFilter == TxFilter.ALL) {

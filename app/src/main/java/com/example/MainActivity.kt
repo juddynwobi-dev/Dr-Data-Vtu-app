@@ -231,14 +231,17 @@ private fun DrDataRoot(viewModel: DrDataViewModel) {
                                 AirtimeScreen(
                                     state = state,
                                     onBack = { navController.popBackStack() },
+                                    onRefreshPrices = { viewModel.syncLivePrices(silent = false) },
                                     verifyPin = viewModel::verifyPin,
-                                    onPurchase = { provider, phone, amount ->
+                                    onPurchase = { provider, serviceId, phone, amount, cashbackRate ->
                                         viewModel.executePurchase(
                                             serviceType = "AIRTIME",
                                             provider = provider,
                                             recipient = phone,
                                             amount = amount,
-                                            title = "$provider Airtime"
+                                            title = "$provider Airtime",
+                                            serviceId = serviceId,
+                                            cashbackRate = cashbackRate
                                         )
                                     }
                                 )
@@ -256,7 +259,9 @@ private fun DrDataRoot(viewModel: DrDataViewModel) {
                                             recipient = phone,
                                             amount = plan.price,
                                             title = "${plan.network} ${plan.sizeLabel}",
-                                            planCode = plan.apiCode
+                                            serviceId = plan.serviceId,
+                                            planCode = plan.plan,
+                                            cashbackRate = plan.cashbackPercent / 100.0
                                         )
                                     }
                                 )
@@ -269,36 +274,42 @@ private fun DrDataRoot(viewModel: DrDataViewModel) {
                                     onBack = { navController.popBackStack() },
                                     onRefreshPrices = { viewModel.syncLivePrices(silent = false) },
                                     verifyPin = viewModel::verifyPin,
-                                    onPayElectricity = { disco, meter, meterType, amount, customerName ->
+                                    onPayElectricity = { disco, serviceId, meter, meterType, amount, customerName, cashbackRate ->
                                         viewModel.executePurchase(
                                             serviceType = "ELECTRICITY",
                                             provider = disco,
                                             recipient = meter,
                                             amount = amount,
                                             title = "$disco $meterType",
+                                            serviceId = serviceId,
                                             customerName = customerName,
-                                            cashbackRate = 0.01
+                                            cashbackRate = cashbackRate
                                         )
                                     },
-                                    onPayCable = { provider, smartcard, planName, amount, customerName ->
+                                    onPayCable = { plan, smartcard, customerName ->
                                         viewModel.executePurchase(
                                             serviceType = "CABLE_TV",
-                                            provider = provider,
+                                            provider = plan.provider,
                                             recipient = smartcard,
-                                            amount = amount,
-                                            title = planName,
+                                            amount = plan.price,
+                                            title = plan.name,
+                                            serviceId = plan.serviceId,
+                                            planCode = plan.plan,
                                             customerName = customerName,
-                                            cashbackRate = 0.01
+                                            cashbackRate = plan.cashbackPercent / 100.0
                                         )
                                     },
-                                    onPayEducation = { examCode, qty, amount, profileCode ->
+                                    onPayEducation = { exam, qty, profileCode ->
                                         viewModel.executePurchase(
                                             serviceType = "EDUCATION",
-                                            provider = examCode,
+                                            provider = exam.code,
                                             recipient = profileCode,
-                                            amount = amount,
-                                            title = "$examCode Exam PIN (x$qty)",
-                                            cashbackRate = 0.01
+                                            amount = exam.price * qty,
+                                            title = "${exam.code} Exam PIN (x$qty)",
+                                            serviceId = exam.serviceId,
+                                            planCode = exam.plan,
+                                            quantity = qty,
+                                            cashbackRate = exam.cashbackPercent / 100.0
                                         )
                                     }
                                 )

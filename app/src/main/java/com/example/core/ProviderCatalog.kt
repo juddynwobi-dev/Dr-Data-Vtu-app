@@ -12,6 +12,8 @@ import com.example.ui.theme.Telecom9Mobile
 import com.example.ui.theme.TelecomAirtel
 import com.example.ui.theme.TelecomGlo
 import com.example.ui.theme.TelecomMtn
+import java.math.BigDecimal
+import java.math.RoundingMode
 
 data class ProviderBadgeInfo(
     val code: String,
@@ -24,26 +26,44 @@ data class ProviderBadgeInfo(
 
 data class DataPlan(
     val id: String,
+    val serviceId: String,
+    val plan: String,
     val network: String,
     val category: String,
     val sizeLabel: String,
     val validity: String,
     val price: Double,
-    val apiCode: String
+    val cashbackPercent: Double = 0.0
 )
 
 data class CablePlan(
     val id: String,
+    val serviceId: String,
+    val plan: String,
     val provider: String,
     val name: String,
-    val price: Double
+    val price: Double,
+    val cashbackPercent: Double = 0.0
 )
 
 data class ExamProduct(
+    val id: String,
+    val serviceId: String,
+    val plan: String,
     val code: String,
     val name: String,
     val description: String,
-    val price: Double
+    val price: Double,
+    val cashbackPercent: Double = 0.0
+)
+
+data class VariableServiceRate(
+    val id: String,
+    val serviceType: String,
+    val serviceId: String,
+    val provider: String,
+    val cashbackPercent: Double? = null,
+    val minAmount: Double? = null
 )
 
 data class BankAppInfo(
@@ -104,58 +124,87 @@ object ProviderCatalog {
         BankAppInfo("Stanbic IBTC", "com.stanbicibtc.mobilebanking", "SB", Color(0xFF0033A1), "https://play.google.com/store/apps/details?id=com.stanbicibtc.mobilebanking", R.drawable.ic_bank_stanbic)
     )
 
-    val defaultDataPlans = listOf(
-        // MTN
-        DataPlan("mtn_sme_500", "MTN", "SME", "500MB", "30 days", 155.0, "mtn_sme_500mb"),
-        DataPlan("mtn_sme_1", "MTN", "SME", "1GB", "30 days", 285.0, "mtn_sme_1gb"),
-        DataPlan("mtn_sme_2", "MTN", "SME", "2GB", "30 days", 560.0, "mtn_sme_2gb"),
-        DataPlan("mtn_sme_5", "MTN", "SME", "5GB", "30 days", 1380.0, "mtn_sme_5gb"),
-        DataPlan("mtn_cg_1", "MTN", "Corporate", "1GB", "30 days", 310.0, "mtn_cg_1gb"),
-        DataPlan("mtn_cg_3", "MTN", "Corporate", "3GB", "30 days", 900.0, "mtn_cg_3gb"),
-        DataPlan("mtn_cg_10", "MTN", "Corporate", "10GB", "30 days", 2950.0, "mtn_cg_10gb"),
-        DataPlan("mtn_gift_2_5", "MTN", "Gifting", "2.5GB", "2 days", 650.0, "mtn_gift_2500mb"),
-        // Airtel
-        DataPlan("air_cg_500", "Airtel", "Corporate", "500MB", "30 days", 160.0, "airtel_cg_500mb"),
-        DataPlan("air_cg_1", "Airtel", "Corporate", "1GB", "30 days", 295.0, "airtel_cg_1gb"),
-        DataPlan("air_cg_2", "Airtel", "Corporate", "2GB", "30 days", 585.0, "airtel_cg_2gb"),
-        DataPlan("air_cg_5", "Airtel", "Corporate", "5GB", "30 days", 1450.0, "airtel_cg_5gb"),
-        DataPlan("air_gift_3", "Airtel", "Gifting", "3GB", "30 days", 1200.0, "airtel_gift_3gb"),
-        DataPlan("air_gift_10", "Airtel", "Gifting", "10GB", "30 days", 3100.0, "airtel_gift_10gb"),
-        // GLO
-        DataPlan("glo_cg_500", "GLO", "Corporate", "500MB", "30 days", 145.0, "glo_cg_500mb"),
-        DataPlan("glo_cg_1", "GLO", "Corporate", "1GB", "30 days", 270.0, "glo_cg_1gb"),
-        DataPlan("glo_cg_2", "GLO", "Corporate", "2GB", "30 days", 540.0, "glo_cg_2gb"),
-        DataPlan("glo_cg_5", "GLO", "Corporate", "5GB", "30 days", 1320.0, "glo_cg_5gb"),
-        DataPlan("glo_gift_7_5", "GLO", "Gifting", "7.5GB", "30 days", 2100.0, "glo_gift_7500mb"),
-        // 9mobile
-        DataPlan("9m_cg_500", "9mobile", "Corporate", "500MB", "30 days", 140.0, "9mobile_cg_500mb"),
-        DataPlan("9m_cg_1", "9mobile", "Corporate", "1GB", "30 days", 260.0, "9mobile_cg_1gb"),
-        DataPlan("9m_cg_2", "9mobile", "Corporate", "2GB", "30 days", 510.0, "9mobile_cg_2gb"),
-        DataPlan("9m_cg_5", "9mobile", "Corporate", "5GB", "30 days", 1260.0, "9mobile_cg_5gb")
-    )
+    fun normalizeNetworkCode(raw: String): String {
+        val v = raw.trim().lowercase()
+        return when {
+            v.contains("mtn") -> "MTN"
+            v.contains("airtel") -> "Airtel"
+            v.contains("glo") -> "GLO"
+            v.contains("9mobile") || v.contains("etisalat") || v.contains("9mob") -> "9mobile"
+            else -> raw.trim()
+        }
+    }
 
-    val defaultCablePlans = listOf(
-        CablePlan("dstv_padi", "DStv", "DStv Padi", 3600.0),
-        CablePlan("dstv_yanga", "DStv", "DStv Yanga", 5100.0),
-        CablePlan("dstv_confam", "DStv", "DStv Confam", 9300.0),
-        CablePlan("dstv_compact", "DStv", "DStv Compact", 15700.0),
-        CablePlan("gotv_smallie", "GOtv", "GOtv Smallie", 1575.0),
-        CablePlan("gotv_jinja", "GOtv", "GOtv Jinja", 3300.0),
-        CablePlan("gotv_jolli", "GOtv", "GOtv Jolli", 4850.0),
-        CablePlan("gotv_max", "GOtv", "GOtv Max", 7200.0),
-        CablePlan("show_mobile", "Showmax", "Showmax Mobile", 1600.0),
-        CablePlan("show_ent", "Showmax", "Showmax Entertainment", 3500.0),
-        CablePlan("star_nova", "StarTimes", "Nova Bouquet", 1900.0),
-        CablePlan("star_basic", "StarTimes", "Basic Bouquet", 3300.0),
-        CablePlan("star_classic", "StarTimes", "Classic Bouquet", 5000.0)
-    )
+    /** Exact public.vtu_prices service_id for airtime rows (9mobile uses '9mobile', never 'etisalat'). */
+    fun airtimeServiceId(network: String): String = when (network.trim().lowercase()) {
+        "mtn" -> "mtn"
+        "airtel" -> "airtel"
+        "glo" -> "glo"
+        "9mobile" -> "9mobile"
+        else -> network.trim().lowercase()
+    }
 
-    val defaultExamProducts = listOf(
-        ExamProduct("WAEC", "WAEC Result Checker", "Instant scratch card PIN & Serial", 3450.0),
-        ExamProduct("NECO", "NECO Result Token", "Instant 12-digit verification token", 1250.0),
-        ExamProduct("JAMB", "JAMB e-PIN (UTME)", "Profile code e-PIN without mock", 7700.0),
-        ExamProduct("NABTEB", "NABTEB Result PIN", "Result checker PIN & Serial", 1100.0)
-    )
+    /** Round cashback DOWN to the nearest kobo (2 decimal places), matching server behavior. */
+    fun calculateCashbackFloor(amount: Double, cashbackPercent: Double): Double {
+        if (!amount.isFinite() || !cashbackPercent.isFinite() || amount <= 0.0 || cashbackPercent <= 0.0) {
+            return 0.0
+        }
+        return BigDecimal.valueOf(amount)
+            .multiply(BigDecimal.valueOf(cashbackPercent))
+            .divide(BigDecimal.valueOf(100), 2, RoundingMode.DOWN)
+            .toDouble()
+    }
+
+    fun normalizeCableProvider(raw: String): String {
+        val v = raw.trim().lowercase()
+        return when {
+            v.contains("dstv") -> "DStv"
+            v.contains("gotv") -> "GOtv"
+            v.contains("showmax") -> "Showmax"
+            v.contains("startimes") || v.contains("star") -> "StarTimes"
+            else -> raw.trim()
+        }
+    }
+
+    fun normalizeExamCode(raw: String): String {
+        val v = raw.trim().lowercase()
+        return when {
+            v.contains("waec") -> "WAEC"
+            v.contains("neco") -> "NECO"
+            v.contains("nabteb") -> "NABTEB"
+            v.contains("jamb") -> "JAMB"
+            else -> raw.trim().uppercase()
+        }
+    }
+
+    fun normalizeDiscoCode(raw: String): String {
+        val v = raw.trim().lowercase()
+        return when {
+            v.contains("aedc") || v.contains("abuja") -> "AEDC"
+            v.contains("bedc") || v.contains("benin") -> "BEDC"
+            v.contains("eedc") || v.contains("enugu") -> "EEDC"
+            v.contains("ekedc") || v.contains("eko") -> "EKEDC"
+            v.contains("ibedc") || v.contains("ibadan") -> "IBEDC"
+            v.contains("ikedc") || v.contains("ikeja") -> "IKEDC"
+            v.contains("kaedco") || v.contains("kaduna") -> "KAEDCO"
+            v.contains("kedco") || v.contains("kano") -> "KEDCO"
+            v.contains("phed") || v.contains("port") -> "PHED"
+            v.contains("jed") || v.contains("jos") -> "JED"
+            else -> raw.trim().uppercase()
+        }
+    }
+
+    fun inferDataCategory(serviceId: String, rawCategory: String?): String {
+        if (!rawCategory.isNullOrBlank()) return rawCategory.trim()
+        val s = serviceId.lowercase()
+        return when {
+            s.contains("sme") -> "SME"
+            s.contains("cg") || s.contains("corporate") -> "Corporate"
+            s.contains("gift") -> "Gifting"
+            s.contains("awoof") -> "Awoof"
+            else -> "Data"
+        }
+    }
 
     fun badgeFor(code: String): ProviderBadgeInfo {
         val all = telecoms + discos + cableProviders + examProviders

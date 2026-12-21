@@ -9,27 +9,61 @@ export interface ProviderBadgeMeta {
 
 export interface DataPlan {
   id: string;
+  serviceId: string;
+  plan: string;
   network: string;
   category: string;
   sizeLabel: string;
   validity: string;
   price: number;
-  apiCode: string;
+  cashbackPercent: number;
 }
 
 export interface CablePlan {
   id: string;
+  serviceId: string;
+  plan: string;
   provider: string;
   name: string;
   price: number;
+  cashbackPercent: number;
 }
 
 export interface ExamProduct {
+  id: string;
+  serviceId: string;
+  plan: string;
   code: string;
   name: string;
   description: string;
   price: number;
+  cashbackPercent: number;
 }
+
+export interface VariableServiceRate {
+  id: string;
+  serviceType: 'airtime' | 'electricity';
+  serviceId: string;
+  provider: string;
+  cashbackPercent: number | null;
+  minAmount: number | null;
+}
+
+export interface LiveVtuCatalog {
+  dataPlans: DataPlan[];
+  cablePlans: CablePlan[];
+  examProducts: ExamProduct[];
+  airtimeRates: VariableServiceRate[];
+  electricityRates: VariableServiceRate[];
+}
+
+export const EMPTY_VTU_CATALOG: LiveVtuCatalog = {
+  dataPlans: [],
+  cablePlans: [],
+  examProducts: [],
+  airtimeRates: [],
+  electricityRates: [],
+};
 
 export interface TransactionRecord {
   id: string;
@@ -114,45 +148,210 @@ export const BANKING_APPS = [
   { name: 'Stanbic IBTC', short: 'SB', bg: '#0033A1', url: 'https://www.stanbicibtc.com/', logoUrl: '/assets/icons/ic_bank_stanbic.png' },
 ];
 
-export const DEFAULT_DATA_PLANS: DataPlan[] = [
-  { id: 'mtn_sme_500', network: 'MTN', category: 'SME', sizeLabel: '500MB', validity: '30 days', price: 155, apiCode: 'mtn_sme_500mb' },
-  { id: 'mtn_sme_1', network: 'MTN', category: 'SME', sizeLabel: '1GB', validity: '30 days', price: 285, apiCode: 'mtn_sme_1gb' },
-  { id: 'mtn_sme_2', network: 'MTN', category: 'SME', sizeLabel: '2GB', validity: '30 days', price: 560, apiCode: 'mtn_sme_2gb' },
-  { id: 'mtn_sme_5', network: 'MTN', category: 'SME', sizeLabel: '5GB', validity: '30 days', price: 1380, apiCode: 'mtn_sme_5gb' },
-  { id: 'mtn_cg_1', network: 'MTN', category: 'Corporate', sizeLabel: '1GB', validity: '30 days', price: 310, apiCode: 'mtn_cg_1gb' },
-  { id: 'mtn_cg_10', network: 'MTN', category: 'Corporate', sizeLabel: '10GB', validity: '30 days', price: 2950, apiCode: 'mtn_cg_10gb' },
-  { id: 'air_cg_500', network: 'Airtel', category: 'Corporate', sizeLabel: '500MB', validity: '30 days', price: 160, apiCode: 'airtel_cg_500mb' },
-  { id: 'air_cg_1', network: 'Airtel', category: 'Corporate', sizeLabel: '1GB', validity: '30 days', price: 295, apiCode: 'airtel_cg_1gb' },
-  { id: 'air_cg_5', network: 'Airtel', category: 'Corporate', sizeLabel: '5GB', validity: '30 days', price: 1450, apiCode: 'airtel_cg_5gb' },
-  { id: 'glo_cg_1', network: 'GLO', category: 'Corporate', sizeLabel: '1GB', validity: '30 days', price: 270, apiCode: 'glo_cg_1gb' },
-  { id: 'glo_cg_2', network: 'GLO', category: 'Corporate', sizeLabel: '2GB', validity: '30 days', price: 540, apiCode: 'glo_cg_2gb' },
-  { id: 'glo_cg_5', network: 'GLO', category: 'Corporate', sizeLabel: '5GB', validity: '30 days', price: 1320, apiCode: 'glo_cg_5gb' },
-  { id: '9m_cg_1', network: '9mobile', category: 'Corporate', sizeLabel: '1GB', validity: '30 days', price: 260, apiCode: '9mobile_cg_1gb' },
-  { id: '9m_cg_2', network: '9mobile', category: 'Corporate', sizeLabel: '2GB', validity: '30 days', price: 510, apiCode: '9mobile_cg_2gb' },
-  { id: '9m_cg_5', network: '9mobile', category: 'Corporate', sizeLabel: '5GB', validity: '30 days', price: 1260, apiCode: '9mobile_cg_5gb' },
-];
+export function normalizeNetworkCode(raw: string): string {
+  const v = raw.trim().toLowerCase();
+  if (v.includes('mtn')) return 'MTN';
+  if (v.includes('airtel')) return 'Airtel';
+  if (v.includes('glo')) return 'GLO';
+  if (v.includes('9mobile') || v.includes('etisalat') || v.includes('9mob')) return '9mobile';
+  return raw.trim();
+}
 
-export const DEFAULT_CABLE_PLANS: CablePlan[] = [
-  { id: 'dstv_padi', provider: 'DStv', name: 'DStv Padi', price: 3600 },
-  { id: 'dstv_yanga', provider: 'DStv', name: 'DStv Yanga', price: 5100 },
-  { id: 'dstv_confam', provider: 'DStv', name: 'DStv Confam', price: 9300 },
-  { id: 'dstv_compact', provider: 'DStv', name: 'DStv Compact', price: 15700 },
-  { id: 'gotv_smallie', provider: 'GOtv', name: 'GOtv Smallie', price: 1575 },
-  { id: 'gotv_jinja', provider: 'GOtv', name: 'GOtv Jinja', price: 3300 },
-  { id: 'gotv_jolli', provider: 'GOtv', name: 'GOtv Jolli', price: 4850 },
-  { id: 'gotv_max', provider: 'GOtv', name: 'GOtv Max', price: 7200 },
-  { id: 'show_mobile', provider: 'Showmax', name: 'Showmax Mobile', price: 1600 },
-  { id: 'show_ent', provider: 'Showmax', name: 'Showmax Entertainment', price: 3500 },
-  { id: 'star_nova', provider: 'StarTimes', name: 'Nova Bouquet', price: 1900 },
-  { id: 'star_basic', provider: 'StarTimes', name: 'Basic Bouquet', price: 3300 },
-];
+/** Exact public.vtu_prices service_id for airtime rows (9mobile uses '9mobile', never 'etisalat'). */
+export function airtimeServiceId(network: string): string {
+  const v = network.trim().toLowerCase();
+  if (v === 'mtn' || v === 'airtel' || v === 'glo' || v === '9mobile') return v;
+  return v;
+}
 
-export const DEFAULT_EXAM_PRODUCTS: ExamProduct[] = [
-  { code: 'WAEC', name: 'WAEC Result Checker', description: 'Instant scratch card PIN & Serial', price: 3450 },
-  { code: 'NECO', name: 'NECO Result Token', description: 'Instant 12-digit verification token', price: 1250 },
-  { code: 'JAMB', name: 'JAMB e-PIN (UTME)', description: 'Profile code e-PIN without mock', price: 7700 },
-  { code: 'NABTEB', name: 'NABTEB Result PIN', description: 'Result checker PIN & Serial', price: 1100 },
-];
+/** Round cashback DOWN to the nearest kobo (2 decimal places), matching server behavior. */
+export function calculateCashbackFloor(amount: number, cashbackPercent: number): number {
+  if (!Number.isFinite(amount) || !Number.isFinite(cashbackPercent) || amount <= 0 || cashbackPercent <= 0) {
+    return 0;
+  }
+  return Math.floor(amount * cashbackPercent + 1e-9) / 100;
+}
+
+export function normalizeCableProvider(raw: string): string {
+  const v = raw.trim().toLowerCase();
+  if (v.includes('dstv')) return 'DStv';
+  if (v.includes('gotv')) return 'GOtv';
+  if (v.includes('showmax')) return 'Showmax';
+  if (v.includes('startimes') || v.includes('star')) return 'StarTimes';
+  return raw.trim();
+}
+
+export function normalizeExamCode(raw: string): string {
+  const v = raw.trim().toLowerCase();
+  if (v.includes('waec')) return 'WAEC';
+  if (v.includes('neco')) return 'NECO';
+  if (v.includes('nabteb')) return 'NABTEB';
+  if (v.includes('jamb')) return 'JAMB';
+  return raw.trim().toUpperCase();
+}
+
+export function normalizeDiscoCode(raw: string): string {
+  const v = raw.trim().toLowerCase();
+  if (v.includes('aedc') || v.includes('abuja')) return 'AEDC';
+  if (v.includes('bedc') || v.includes('benin')) return 'BEDC';
+  if (v.includes('eedc') || v.includes('enugu')) return 'EEDC';
+  if (v.includes('ekedc') || v.includes('eko')) return 'EKEDC';
+  if (v.includes('ibedc') || v.includes('ibadan')) return 'IBEDC';
+  if (v.includes('ikedc') || v.includes('ikeja')) return 'IKEDC';
+  if (v.includes('kaedco') || v.includes('kaduna')) return 'KAEDCO';
+  if (v.includes('kedco') || v.includes('kano')) return 'KEDCO';
+  if (v.includes('phed') || v.includes('port')) return 'PHED';
+  if (v.includes('jed') || v.includes('jos')) return 'JED';
+  return raw.trim().toUpperCase();
+}
+
+function inferDataCategory(serviceId: string, rawCategory: string): string {
+  if (rawCategory.trim()) return rawCategory.trim();
+  const s = serviceId.toLowerCase();
+  if (s.includes('sme')) return 'SME';
+  if (s.includes('cg') || s.includes('corporate')) return 'Corporate';
+  if (s.includes('gift')) return 'Gifting';
+  if (s.includes('awoof')) return 'Awoof';
+  return 'Data';
+}
+
+function readStr(obj: Record<string, unknown>, ...keys: string[]): string {
+  for (const k of keys) {
+    const v = obj[k];
+    if (typeof v === 'string' && v.trim() && v.trim().toLowerCase() !== 'null') {
+      return v.trim();
+    }
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      return String(v);
+    }
+  }
+  return '';
+}
+
+function readNumOrNull(obj: Record<string, unknown>, ...keys: string[]): number | null {
+  for (const k of keys) {
+    const v = obj[k];
+    if (typeof v === 'number' && Number.isFinite(v)) return v;
+    if (typeof v === 'string' && v.trim() && v.trim().toLowerCase() !== 'null') {
+      const parsed = Number(v.trim());
+      if (Number.isFinite(parsed)) return parsed;
+    }
+  }
+  return null;
+}
+
+export function parseVtuPricesRows(raw: unknown): LiveVtuCatalog {
+  if (!Array.isArray(raw)) {
+    throw new Error('Invalid pricing response from server.');
+  }
+  const catalog: LiveVtuCatalog = {
+    dataPlans: [],
+    cablePlans: [],
+    examProducts: [],
+    airtimeRates: [],
+    electricityRates: [],
+  };
+
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const obj = entry as Record<string, unknown>;
+    if (obj.active === false) continue;
+
+    const serviceType = readStr(obj, 'service_type', 'serviceType').toLowerCase();
+    const serviceId = readStr(obj, 'service_id', 'serviceId', 'provider');
+    const plan = readStr(obj, 'plan', 'api_code', 'plan_code');
+    const id = readStr(obj, 'id') || `${serviceId}:${plan}:${serviceType}`;
+    const networkOrProvider = readStr(obj, 'network', 'provider');
+    const label = readStr(obj, 'size_label', 'label', 'plan_name', 'name', 'title') || plan;
+    const name = readStr(obj, 'name', 'label', 'plan_name', 'title') || label;
+    const category = readStr(obj, 'category', 'plan_type', 'type');
+    const validity = readStr(obj, 'validity', 'duration') || 'Live plan';
+    const description = readStr(obj, 'description', 'details') || 'Instant exam PIN';
+    const price = readNumOrNull(obj, 'price');
+    const cashbackPercentRaw = readNumOrNull(obj, 'cashback_percent', 'cashbackPercent');
+    const cashbackPercent = cashbackPercentRaw ?? 0;
+    const minAmount = readNumOrNull(obj, 'min_amount', 'minAmount');
+
+    if (serviceType === 'data') {
+      if (price === null || !plan) continue;
+      catalog.dataPlans.push({
+        id,
+        serviceId,
+        plan,
+        network: normalizeNetworkCode(networkOrProvider || serviceId),
+        category: inferDataCategory(serviceId, category),
+        sizeLabel: label,
+        validity,
+        price,
+        cashbackPercent,
+      });
+    } else if (serviceType === 'cable' || serviceType === 'cable_tv') {
+      if (price === null || !plan) continue;
+      catalog.cablePlans.push({
+        id,
+        serviceId,
+        plan,
+        provider: normalizeCableProvider(networkOrProvider || serviceId),
+        name,
+        price,
+        cashbackPercent,
+      });
+    } else if (serviceType === 'education') {
+      if (price === null) continue;
+      const code = normalizeExamCode(serviceId || networkOrProvider || plan);
+      catalog.examProducts.push({
+        id,
+        serviceId,
+        plan: plan || serviceId,
+        code,
+        name: name || code,
+        description,
+        price,
+        cashbackPercent,
+      });
+    } else if (serviceType === 'airtime') {
+      catalog.airtimeRates.push({
+        id,
+        serviceType: 'airtime',
+        serviceId: serviceId.trim(),
+        provider: (networkOrProvider || serviceId).trim(),
+        cashbackPercent: cashbackPercentRaw,
+        minAmount,
+      });
+    } else if (serviceType === 'electricity') {
+      catalog.electricityRates.push({
+        id,
+        serviceType: 'electricity',
+        serviceId: serviceId.trim(),
+        provider: networkOrProvider || serviceId ? normalizeDiscoCode(networkOrProvider || serviceId) : '',
+        cashbackPercent: cashbackPercentRaw,
+        minAmount,
+      });
+    }
+  }
+
+  return catalog;
+}
+
+export function findAirtimeRate(rates: VariableServiceRate[], network: string): VariableServiceRate | null {
+  const targetServiceId = airtimeServiceId(network);
+  return rates.find((r) => r.serviceId.trim().toLowerCase() === targetServiceId) ?? null;
+}
+
+export function findElectricityRate(rates: VariableServiceRate[], disco: string): VariableServiceRate | null {
+  const norm = normalizeDiscoCode(disco);
+  return (
+    rates.find(
+      (r) =>
+        r.provider.toLowerCase() === norm.toLowerCase() ||
+        r.serviceId.toLowerCase() === disco.toLowerCase() ||
+        normalizeDiscoCode(r.serviceId).toLowerCase() === norm.toLowerCase(),
+    ) ??
+    rates.find((r) => !r.provider || ['electricity', 'all'].includes(r.serviceId.toLowerCase())) ??
+    rates[0] ??
+    null
+  );
+}
 
 export const DEFAULT_FORUM_TOPICS: ForumTopic[] = [
   {

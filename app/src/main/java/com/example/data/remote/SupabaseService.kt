@@ -29,13 +29,19 @@ import java.util.concurrent.TimeUnit
 @Serializable
 data class RemoteVtuPrice(
     val id: String = "",
+    @SerialName("service_type") val serviceType: String = "",
+    @SerialName("service_id") val serviceId: String = "",
+    val plan: String? = null,
+    val name: String? = null,
     val network: String = "",
-    val category: String = "SME",
+    val category: String = "",
     @SerialName("size_label") val sizeLabel: String = "",
-    val validity: String = "30 days",
-    val price: Double = 0.0,
-    @SerialName("api_code") val apiCode: String = "",
-    @SerialName("service_type") val serviceType: String = "DATA"
+    val validity: String = "",
+    val description: String = "",
+    val price: Double? = null,
+    @SerialName("cashback_percent") val cashbackPercent: Double? = null,
+    @SerialName("min_amount") val minAmount: Double? = null,
+    val active: Boolean = true
 )
 
 @Serializable
@@ -66,6 +72,18 @@ data class RemoteProfile(
     @SerialName("nin_verified") val ninVerified: Boolean = false,
     @SerialName("wallet_balance") val walletBalance: Double = 0.0,
     @SerialName("cashback_balance") val cashbackBalance: Double = 0.0
+)
+
+@Serializable
+data class RemoteUserRow(
+    val id: String = "",
+    val email: String = "",
+    @SerialName("full_name") val fullName: String? = null,
+    val phone: String? = null,
+    @SerialName("wallet_balance") val walletBalance: Double = 0.0,
+    @SerialName("cashback_balance") val cashbackBalance: Double = 0.0,
+    @SerialName("permanent_account_number") val permanentAccountNumber: String? = null,
+    @SerialName("va_started_at") val vaStartedAt: String? = null
 )
 
 @Serializable
@@ -462,11 +480,77 @@ object SupabaseService {
     // ---- Database / RPC helpers ----
 
     suspend fun fetchLiveVtuPrices(): Result<List<RemoteVtuPrice>> = runCatching {
-        val resp = gw(path = "/rest/v1/vtu_prices", method = "GET", query = mapOf("select" to "*"))
+        // RLS allows reading only active rows (real column name: vtu_prices.active).
+        val resp = gw(
+            path = "/rest/v1/vtu_prices",
+            method = "GET",
+            query = mapOf("select" to "*", "active" to "eq.true")
+        )
         if (!resp.isSuccessful) {
-            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Failed to fetch live pricing."))
+            logIfRlsError("vtu_prices SELECT (active=true)", resp.code, resp.body)
+            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Failed to load live VTU prices."))
         }
-        json.decodeFromString<List<RemoteVtuPrice>>(resp.body)
+        val array = json.parseToJsonElement(resp.body) as? JsonArray
+            ?: throw GatewayException(resp.code, "Invalid pricing response from server.")
+        array.mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            fun str(vararg keys: String): String {
+                for (k in keys) {
+                    val v = obj[k]?.jsonPrimitive?.contentOrNull?.trim()
+                    if (!v.isNullOrBlank() && !v.equals("null", ignoreCase = true)) return v
+                }
+                return ""
+            }
+            fun dblOrNull(vararg keys: String): Double? {
+                for (k in keys) {
+                    val v = obj[k]?.jsonPrimitive?.contentOrNull?.trim()
+                    if (!v.isNullOrBlank() && !v.equals("null", ignoreCase = true)) {
+                        v.toDoubleOrNull()?.let { return it }
+                    }
+                }
+                return null
+            }
+            val isActive = obj["active"]?.jsonPrimitive?.booleanOrNull ?: true
+            if (!isActive) return@mapNotNull null
+            val serviceId = str("service_id", "serviceId", "provider")
+            val plan = str("plan", "api_code", "plan_code").ifBlank { null }
+            val serviceType = str("service_type", "serviceType")
+            val id = str("id").ifBlank { "${serviceId}:${plan.orEmpty()}:$serviceType" }
+            val label = str("size_label", "label", "plan_name", "name", "title")
+            RemoteVtuPrice(
+                id = id,
+                serviceType = serviceType,
+                serviceId = serviceId,
+                plan = plan,
+                name = str("name", "label", "plan_name", "title").ifBlank { null },
+                network = str("network", "provider"),
+                category = str("category", "plan_type", "type"),
+                sizeLabel = label.ifBlank { plan.orEmpty() },
+                validity = str("validity", "duration"),
+                description = str("description", "details"),
+                price = dblOrNull("price"),
+                cashbackPercent = dblOrNull("cashback_percent", "cashbackPercent"),
+                minAmount = dblOrNull("min_amount", "minAmount"),
+                active = true
+            )
+        }
+    }
+
+    suspend fun fetchMyUserRow(userId: String): Result<RemoteUserRow?> = runCatching {
+        // Read-only SELECT of the authenticated user's own row in public.users.
+        val resp = gw(
+            path = "/rest/v1/users",
+            method = "GET",
+            query = mapOf(
+                "select" to "id,email,full_name,phone,wallet_balance,cashback_balance,permanent_account_number,va_started_at",
+                "id" to "eq.$userId"
+            )
+        )
+        if (!resp.isSuccessful) {
+            logIfRlsError("users SELECT (own row)", resp.code, resp.body)
+            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Failed to load account details."))
+        }
+        json.decodeFromString<List<RemoteUserRow>>(resp.body).firstOrNull()
     }
 
     suspend fun fetchMyProfile(userId: String): Result<RemoteProfile?> = runCatching {
@@ -476,6 +560,7 @@ object SupabaseService {
             query = mapOf("select" to "*", "id" to "eq.$userId")
         )
         if (!resp.isSuccessful) {
+            logIfRlsError("profiles SELECT (own row)", resp.code, resp.body)
             throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Failed to load profile."))
         }
         json.decodeFromString<List<RemoteProfile>>(resp.body).firstOrNull()
@@ -488,17 +573,36 @@ object SupabaseService {
             query = mapOf("select" to "*", "user_id" to "eq.$userId")
         )
         if (!resp.isSuccessful) {
+            logIfRlsError("virtual_accounts SELECT (own rows)", resp.code, resp.body)
             throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Failed to load virtual accounts."))
         }
         json.decodeFromString<List<RemoteVirtualAccount>>(resp.body)
     }
 
-    suspend fun fetchMyTransactions(): Result<List<RemoteTransaction>> = runCatching {
-        val resp = gw(path = "/rest/v1/rpc/get_my_transactions", method = "POST", body = buildJsonObject {})
-        if (!resp.isSuccessful) {
-            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Failed to load transactions."))
+    suspend fun fetchMyTransactions(userId: String? = null): Result<List<RemoteTransaction>> = runCatching {
+        val rpcResp = gw(path = "/rest/v1/rpc/get_my_transactions", method = "POST", body = buildJsonObject {})
+        if (rpcResp.isSuccessful) {
+            return@runCatching json.decodeFromString<List<RemoteTransaction>>(rpcResp.body)
         }
-        json.decodeFromString<List<RemoteTransaction>>(resp.body)
+        logIfRlsError("rpc/get_my_transactions", rpcResp.code, rpcResp.body)
+        // Read-only fallback permitted by RLS: SELECT own rows from public.transactions.
+        if (!userId.isNullOrBlank()) {
+            val tableResp = gw(
+                path = "/rest/v1/transactions",
+                method = "GET",
+                query = mapOf(
+                    "select" to "*",
+                    "user_id" to "eq.$userId",
+                    "order" to "created_at.desc"
+                )
+            )
+            if (tableResp.isSuccessful) {
+                return@runCatching json.decodeFromString<List<RemoteTransaction>>(tableResp.body)
+            }
+            logIfRlsError("transactions SELECT (own rows)", tableResp.code, tableResp.body)
+            throw GatewayException(tableResp.code, friendlyError(tableResp.body, tableResp.code, "Failed to load transactions."))
+        }
+        throw GatewayException(rpcResp.code, friendlyError(rpcResp.body, rpcResp.code, "Failed to load transactions."))
     }
 
     suspend fun hasTransactionPin(): Result<Boolean> = runCatching {
@@ -873,8 +977,25 @@ object SupabaseService {
         }
     }
 
+    private fun isRlsErrorText(rawBody: String, statusCode: Int): Boolean {
+        val lower = rawBody.lowercase()
+        return statusCode == 403 ||
+            lower.contains("row-level security") ||
+            lower.contains("permission denied") ||
+            lower.contains("42501")
+    }
+
+    private fun logIfRlsError(operation: String, statusCode: Int, rawBody: String) {
+        if (isRlsErrorText(rawBody, statusCode)) {
+            Log.w(TAG, "RLS/permission error on $operation (HTTP $statusCode): ${extractErrorMessage(rawBody) ?: rawBody.take(200)}")
+        }
+    }
+
     private fun friendlyError(rawBody: String, statusCode: Int, fallback: String): String {
         val msg = sanitizeServerMessage(extractErrorMessage(rawBody))
+        if (isRlsErrorText(rawBody, statusCode)) {
+            return "Access denied by security policy. Please verify your session or contact support."
+        }
         if (!msg.isNullOrBlank()) return msg
         return when (statusCode) {
             401 -> "Your session has expired. Please sign in again."

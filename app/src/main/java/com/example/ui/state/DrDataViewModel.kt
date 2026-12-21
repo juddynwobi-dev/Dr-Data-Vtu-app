@@ -6,13 +6,16 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.CablePlan
 import com.example.core.DataPlan
+import com.example.core.ExamProduct
 import com.example.core.NetworkUtils
 import com.example.core.NotificationHelper
 import com.example.core.PhoneUtils
 import com.example.core.ProviderCatalog
 import com.example.core.SecureStorage
 import com.example.core.SecurityGuards
+import com.example.core.VariableServiceRate
 import com.example.data.local.BeneficiaryEntity
 import com.example.data.local.DrDataDatabase
 import com.example.data.local.TransactionEntity
@@ -554,6 +557,19 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             )
             db.userProfileDao().upsertProfile(merged)
         }
+        SupabaseService.fetchMyUserRow(uid).getOrNull()?.let { remoteUser ->
+            val current = db.userProfileDao().getProfile(uid)
+            val merged = (current ?: UserProfileEntity(uid, remoteUser.email, remoteUser.fullName ?: "", remoteUser.phone ?: "")).copy(
+                email = remoteUser.email.ifBlank { current?.email.orEmpty() },
+                fullName = remoteUser.fullName ?: current?.fullName.orEmpty(),
+                phone = remoteUser.phone ?: current?.phone.orEmpty(),
+                walletBalance = remoteUser.walletBalance,
+                cashbackBalance = remoteUser.cashbackBalance,
+                permAccountNumber = remoteUser.permanentAccountNumber?.takeIf { it.isNotBlank() } ?: current?.permAccountNumber,
+                updatedAt = System.currentTimeMillis()
+            )
+            db.userProfileDao().upsertProfile(merged)
+        }
         SupabaseService.fetchVirtualAccounts(uid).getOrNull()?.let { accounts ->
             val perm = accounts.firstOrNull { it.accountType.equals("permanent", true) }
             val dyn = accounts.firstOrNull { it.accountType.equals("dynamic", true) }
@@ -572,7 +588,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
         }
-        SupabaseService.fetchMyTransactions().getOrNull()?.let { list ->
+        SupabaseService.fetchMyTransactions(userId = uid).getOrNull()?.let { list ->
             val entities = list.map { rt ->
                 TransactionEntity(
                     id = rt.id.ifBlank { UUID.randomUUID().toString() },
@@ -834,54 +850,149 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
 
     fun syncLivePrices(silent: Boolean = false) {
         if (!NetworkUtils.isOnline(getApplication())) {
-            if (!silent) {
-                _uiState.update { it.copy(isSyncingPrices = false, errorMessage = NetworkUtils.OFFLINE_MESSAGE) }
+            _uiState.update {
+                it.copy(
+                    isSyncingPrices = false,
+                    pricesLoadedOnce = true,
+                    dataPlans = emptyList(),
+                    cablePlans = emptyList(),
+                    examProducts = emptyList(),
+                    airtimeRates = emptyList(),
+                    electricityRates = emptyList(),
+                    priceSyncError = NetworkUtils.OFFLINE_MESSAGE,
+                    lastPriceSyncLabel = "Offline — tap retry",
+                    errorMessage = if (silent) it.errorMessage else NetworkUtils.OFFLINE_MESSAGE
+                )
             }
             return
         }
         viewModelScope.launch {
-            _uiState.update { it.copy(isSyncingPrices = true) }
-            if (SupabaseService.isLiveConfigured) {
-                SupabaseService.fetchLiveVtuPrices().onSuccess { rows ->
-                    if (rows.isNotEmpty()) {
-                        val mappedData = rows.filter { it.serviceType.equals("DATA", true) }.map {
-                            DataPlan(
-                                id = it.id,
-                                network = it.network,
-                                category = it.category,
-                                sizeLabel = it.sizeLabel,
-                                validity = it.validity,
-                                price = it.price,
-                                apiCode = it.apiCode
-                            )
-                        }
-                        if (mappedData.isNotEmpty()) {
-                            _uiState.update {
-                                it.copy(
-                                    dataPlans = mappedData,
-                                    lastPriceSyncLabel = "Synced ${mappedData.size} live plans"
-                                )
-                            }
-                        }
+            _uiState.update {
+                it.copy(
+                    isSyncingPrices = true,
+                    priceSyncError = null,
+                    lastPriceSyncLabel = "Loading live prices..."
+                )
+            }
+            SupabaseService.fetchLiveVtuPrices().onSuccess { rows ->
+                val mappedData = rows
+                    .filter { it.serviceType.equals("data", true) && it.price != null && !it.plan.isNullOrBlank() }
+                    .map { row ->
+                        val netSource = row.network.ifBlank { row.serviceId }
+                        val net = ProviderCatalog.normalizeNetworkCode(netSource)
+                        val cat = ProviderCatalog.inferDataCategory(row.serviceId, row.category.ifBlank { null })
+                        DataPlan(
+                            id = row.id,
+                            serviceId = row.serviceId,
+                            plan = row.plan!!,
+                            network = net,
+                            category = cat,
+                            sizeLabel = row.sizeLabel.ifBlank { row.name ?: row.plan },
+                            validity = row.validity.ifBlank { "Live plan" },
+                            price = row.price!!,
+                            cashbackPercent = row.cashbackPercent ?: 0.0
+                        )
                     }
-                }.onFailure { err ->
-                    if (!silent) {
-                        _uiState.update {
-                            it.copy(errorMessage = friendlyFailure(err, "Could not refresh data prices; using saved catalog."))
-                        }
+
+                val mappedCable = rows
+                    .filter {
+                        (it.serviceType.equals("cable", true) || it.serviceType.equals("cable_tv", true)) &&
+                            it.price != null && !it.plan.isNullOrBlank()
                     }
-                }
-            } else {
-                delay(350)
+                    .map { row ->
+                        val prov = ProviderCatalog.normalizeCableProvider(row.network.ifBlank { row.serviceId })
+                        CablePlan(
+                            id = row.id,
+                            serviceId = row.serviceId,
+                            plan = row.plan!!,
+                            provider = prov,
+                            name = row.name ?: row.sizeLabel.ifBlank { row.plan },
+                            price = row.price!!,
+                            cashbackPercent = row.cashbackPercent ?: 0.0
+                        )
+                    }
+
+                val mappedExams = rows
+                    .filter {
+                        it.serviceType.equals("education", true) &&
+                            it.price != null
+                    }
+                    .map { row ->
+                        val code = ProviderCatalog.normalizeExamCode(row.serviceId.ifBlank { row.network.ifBlank { row.plan.orEmpty() } })
+                        val planCode = row.plan?.takeIf { it.isNotBlank() } ?: row.serviceId
+                        ExamProduct(
+                            id = row.id,
+                            serviceId = row.serviceId,
+                            plan = planCode,
+                            code = code,
+                            name = row.name ?: row.sizeLabel.ifBlank { code },
+                            description = row.description.ifBlank { "Instant exam PIN" },
+                            price = row.price!!,
+                            cashbackPercent = row.cashbackPercent ?: 0.0
+                        )
+                    }
+
+                val mappedAirtime = rows
+                    .filter { it.serviceType.equals("airtime", true) }
+                    .map { row ->
+                        VariableServiceRate(
+                            id = row.id,
+                            serviceType = "airtime",
+                            serviceId = row.serviceId.trim(),
+                            provider = row.network.ifBlank { row.serviceId }.trim(),
+                            cashbackPercent = row.cashbackPercent,
+                            minAmount = row.minAmount
+                        )
+                    }
+
+                val mappedElectricity = rows
+                    .filter { it.serviceType.equals("electricity", true) }
+                    .map { row ->
+                        VariableServiceRate(
+                            id = row.id,
+                            serviceType = "electricity",
+                            serviceId = row.serviceId.trim(),
+                            provider = if (row.network.isNotBlank() || row.serviceId.isNotBlank()) {
+                                ProviderCatalog.normalizeDiscoCode(row.network.ifBlank { row.serviceId })
+                            } else "",
+                            cashbackPercent = row.cashbackPercent,
+                            minAmount = row.minAmount
+                        )
+                    }
+
+                val totalPlans = mappedData.size + mappedCable.size + mappedExams.size
                 val ts = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
                 _uiState.update {
                     it.copy(
-                        lastPriceSyncLabel = "Catalog refreshed at $ts",
-                        statusBanner = if (silent) it.statusBanner else "Live pricing catalog refreshed."
+                        isSyncingPrices = false,
+                        pricesLoadedOnce = true,
+                        priceSyncError = null,
+                        dataPlans = mappedData,
+                        cablePlans = mappedCable,
+                        examProducts = mappedExams,
+                        airtimeRates = mappedAirtime,
+                        electricityRates = mappedElectricity,
+                        lastPriceSyncLabel = "Live prices updated $ts ($totalPlans plans)"
+                    )
+                }
+            }.onFailure { err ->
+                val isNetErr = NetworkUtils.isNetworkException(err) || !NetworkUtils.isOnline(getApplication())
+                val msg = if (isNetErr) NetworkUtils.OFFLINE_MESSAGE else friendlyFailure(err, "Could not load live prices. Please retry.")
+                _uiState.update {
+                    it.copy(
+                        isSyncingPrices = false,
+                        pricesLoadedOnce = true,
+                        dataPlans = emptyList(),
+                        cablePlans = emptyList(),
+                        examProducts = emptyList(),
+                        airtimeRates = emptyList(),
+                        electricityRates = emptyList(),
+                        priceSyncError = msg,
+                        lastPriceSyncLabel = if (isNetErr) "No network connection" else "Failed to load live prices",
+                        errorMessage = if (silent) it.errorMessage else msg
                     )
                 }
             }
-            _uiState.update { it.copy(isSyncingPrices = false) }
         }
     }
 
@@ -891,17 +1002,30 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
         recipient: String,
         amount: Double,
         title: String,
+        serviceId: String? = null,
         planCode: String? = null,
+        quantity: Int? = null,
         customerName: String? = null,
-        cashbackRate: Double = 0.02,
+        cashbackRate: Double = 0.0,
         onComplete: () -> Unit = {}
     ) {
         val profile = _uiState.value.profile ?: return
+        val normalizedType = serviceType.lowercase()
+        val isVariableAmount = normalizedType == "airtime" || normalizedType == "electricity"
         if (amount <= 0.0) {
             _uiState.update { it.copy(errorMessage = "Enter a valid amount.") }
             return
         }
-        if (serviceType == "ELECTRICITY" && amount < 500.0) {
+        if (normalizedType == "airtime") {
+            val minAmt = _uiState.value.airtimeRateFor(provider)?.minAmount
+            if (minAmt != null && amount < minAmt) {
+                _uiState.update {
+                    it.copy(errorMessage = "Minimum airtime amount for $provider is ${PhoneUtils.formatNaira(minAmt)}.")
+                }
+                return
+            }
+        }
+        if (normalizedType == "electricity" && amount < 500.0) {
             _uiState.update { it.copy(errorMessage = "Minimum electricity amount is ₦500.") }
             return
         }
@@ -914,22 +1038,29 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             val reference = "DRD-${System.currentTimeMillis()}-${(100..999).random()}"
-            val cashback = kotlin.math.round(amount * cashbackRate * 100) / 100.0
-            val tokenOrDetails = when (serviceType) {
-                "ELECTRICITY" -> "${(1000..9999).random()}-${(1000..9999).random()}-${(1000..9999).random()}-${(1000..9999).random()}-${(1000..9999).random()}"
-                "EDUCATION" -> "PIN: ${(1000..9999).random()}${(1000..9999).random()}${(1000..9999).random()} • Serial: DRD${(100000..999999).random()}"
+            val cashbackPreview = ProviderCatalog.calculateCashbackFloor(amount, cashbackRate * 100.0)
+            val tokenOrDetails = when (serviceType.uppercase()) {
+                "ELECTRICITY" -> "Electricity token delivered via Dr Data"
+                "EDUCATION" -> "Exam PIN delivered via Dr Data"
                 "CABLE_TV" -> "Bouquet renewed for smartcard $recipient"
                 else -> "Delivered instantly via Dr Data"
             }
 
             if (SupabaseService.isLiveConfigured) {
                 val payload = buildJsonObject {
-                    put("service_type", serviceType)
+                    put("service_type", if (normalizedType == "cable_tv") "cable" else normalizedType)
+                    if (!serviceId.isNullOrBlank()) put("service_id", serviceId)
+                    if (!planCode.isNullOrBlank()) put("plan", planCode)
                     put("provider", provider)
                     put("recipient", recipient)
-                    put("amount", amount)
+                    // Fixed-price plans are priced strictly on the server from vtu_prices; only send amount for variable services.
+                    if (isVariableAmount) {
+                        put("amount", amount)
+                    }
+                    if (quantity != null && quantity > 0) {
+                        put("quantity", quantity)
+                    }
                     put("reference", reference)
-                    planCode?.let { put("plan_code", it) }
                 }
                 val edgeResult = SupabaseService.invokeVtuEdgeFunction(payload)
                 if (edgeResult.isFailure) {
@@ -945,11 +1076,8 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 delay(500)
             }
 
-            val updatedProfile = profile.copy(
-                walletBalance = (profile.walletBalance - amount).coerceAtLeast(0.0),
-                cashbackBalance = profile.cashbackBalance + cashback,
-                updatedAt = System.currentTimeMillis()
-            )
+            // Never add cashback to the balance locally — the server credits cashback and
+            // refreshRemoteData pulls the authoritative balance from users.wallet_balance.
             val tx = TransactionEntity(
                 id = UUID.randomUUID().toString(),
                 userId = profile.id,
@@ -958,7 +1086,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 provider = provider,
                 recipient = recipient,
                 amount = amount,
-                discountOrCashback = cashback,
+                discountOrCashback = cashbackPreview,
                 status = "SUCCESS",
                 timestamp = System.currentTimeMillis(),
                 tokenOrDetails = tokenOrDetails,
@@ -975,7 +1103,6 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             withContext(Dispatchers.IO) {
-                activeDb?.userProfileDao()?.upsertProfile(updatedProfile)
                 activeDb?.transactionDao()?.upsert(tx)
                 if (beneficiaryCategory != null && recipient.isNotBlank()) {
                     activeDb?.beneficiaryDao()?.upsert(
@@ -992,6 +1119,13 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
 
+            if (SupabaseService.isLiveConfigured) {
+                refreshRemoteData(profile.id)
+            }
+            val latestProfile = withContext(Dispatchers.IO) {
+                activeDb?.userProfileDao()?.getProfile(profile.id)
+            } ?: profile
+
             pushNotification(
                 title = "$title Successful",
                 body = "${PhoneUtils.formatNaira(amount)} sent to $recipient. Ref: $reference"
@@ -999,7 +1133,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update {
                 it.copy(
                     isLoading = false,
-                    profile = updatedProfile,
+                    profile = latestProfile,
                     activeReceipt = tx,
                     dailyApiCalls = it.dailyApiCalls + 1,
                     statusBanner = "$title completed successfully."
@@ -1082,28 +1216,37 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     }
                 } else {
-                    // Check if the Edge Function persisted the account in virtual_accounts
-                    val remotePerm = SupabaseService.fetchVirtualAccounts(profile.id)
+                    // Check if the Edge Function persisted the account in users.permanent_account_number or virtual_accounts
+                    val remoteUserAcct = SupabaseService.fetchMyUserRow(profile.id)
                         .getOrNull()
-                        ?.firstOrNull { it.accountType.equals("permanent", true) && it.accountNumber.isNotBlank() }
-                    if (remotePerm != null) {
+                        ?.permanentAccountNumber
+                        ?.takeIf { it.isNotBlank() }
+                    val remotePerm = if (remoteUserAcct == null) {
+                        SupabaseService.fetchVirtualAccounts(profile.id)
+                            .getOrNull()
+                            ?.firstOrNull { it.accountType.equals("permanent", true) && it.accountNumber.isNotBlank() }
+                    } else null
+                    val foundAccountNumber = remoteUserAcct ?: remotePerm?.accountNumber
+                    if (!foundAccountNumber.isNullOrBlank()) {
+                        val foundBank = remotePerm?.bankName?.ifBlank { "Dedicated Virtual Account" } ?: "Dedicated Virtual Account"
+                        val foundName = remotePerm?.accountName?.ifBlank { "Dr Data / ${profile.fullName}" } ?: "Dr Data / ${profile.fullName}"
                         val updated = profile.copy(
-                            permBankName = remotePerm.bankName.ifBlank { "Dedicated Virtual Account" },
-                            permAccountNumber = remotePerm.accountNumber,
-                            permAccountName = remotePerm.accountName.ifBlank { "Dr Data / ${profile.fullName}" },
+                            permBankName = foundBank,
+                            permAccountNumber = foundAccountNumber,
+                            permAccountName = foundName,
                             updatedAt = System.currentTimeMillis()
                         )
                         withContext(Dispatchers.IO) { activeDb?.userProfileDao()?.upsertProfile(updated) }
                         pushNotification(
                             "Permanent Account Ready",
-                            "Your dedicated account ${remotePerm.accountNumber} is ready."
+                            "Your dedicated account $foundAccountNumber is ready."
                         )
                         _uiState.update {
                             it.copy(
                                 isCreatingPermanentAccount = false,
                                 permanentAccountError = null,
                                 profile = updated,
-                                statusBanner = "Permanent account ${remotePerm.accountNumber} created."
+                                statusBanner = "Permanent account $foundAccountNumber created."
                             )
                         }
                     } else {

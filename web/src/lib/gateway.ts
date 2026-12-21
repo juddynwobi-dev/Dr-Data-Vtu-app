@@ -99,11 +99,19 @@ function extractError(rawText: string, status: number, isOtp = false): string {
   if (status === 429 || lower.includes('rate')) {
     return 'Too many attempts. Please wait a moment and try again.';
   }
+  if (
+    status === 403 ||
+    lower.includes('row-level security') ||
+    lower.includes('permission denied') ||
+    lower.includes('42501')
+  ) {
+    console.warn(`[RLS/permission] HTTP ${status}:`, msg || rawText.slice(0, 200));
+    return 'Access denied by security policy. Please verify your session or contact support.';
+  }
   if (msg) {
     return msg.replace(/supabase/gi, 'server');
   }
   if (status === 401) return 'Your session expired. Please sign in again.';
-  if (status === 403) return 'You do not have permission for this action.';
   if (status >= 500) return 'Server is temporarily unavailable. Please try again shortly.';
   return 'Request failed. Please try again.';
 }
