@@ -50,15 +50,18 @@ import {
   EMAIL_ALREADY_REGISTERED_MSG,
   EMAIL_NOT_REGISTERED_MSG,
   gw,
+  hashTransactionPin,
   isAlreadyRegisteredError,
   isNotRegisteredError,
   OFFLINE_MESSAGE,
   parseApiKeyResponse,
+  parseTransactionHistory,
   parseVirtualAccountResponse,
   removeAvatar,
-  saveAvatarUrl,
+  saveTransactionPinHash,
   setSessionTokens,
   uploadAvatar,
+  verifyTransactionPinHash,
   type GatewayAuthResponse,
   type GatewayUser,
 } from './lib/gateway';
@@ -96,11 +99,21 @@ interface UserState {
   permAccountNumber: string;
   permBankName: string;
   permAccountName?: string;
+  vaStatus?: string;
+  ninVerified?: boolean;
+  permanentAccountLoaded?: boolean;
 }
+
+const hasActivePermanentAccount = (u: UserState | null | undefined): boolean =>
+  Boolean(
+    u?.permAccountNumber &&
+      u.permAccountNumber.trim() !== '' &&
+      u.permAccountNumber.trim() !== '—',
+  );
 
 export function App() {
   const [darkMode, setDarkMode] = useState(false);
-  const [stage, setStage] = useState<'auth' | 'create_pin' | 'app'>('auth');
+  const [stage, setStage] = useState<'auth' | 'create_pin' | 'enter_pin' | 'app'>('auth');
   const [authMode, setAuthMode] = useState<
     'login' | 'signin_otp' | 'signup' | 'signup_otp' | 'forgot' | 'forgot_otp' | 'reset_password'
   >('login');
@@ -136,12 +149,17 @@ export function App() {
     phone?: string;
   } | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
-  const [pinHash, setPinHash] = useState('');
+  const [transactionPinHash, setTransactionPinHash] = useState('');
+  const [pinBusy, setPinBusy] = useState(false);
+  const [pinError, setPinError] = useState<string | null>(null);
+  const [entryPin, setEntryPin] = useState('');
   const [newPin, setNewPin] = useState('');
   const [confirmPin, setConfirmPin] = useState('');
 
   const [user, setUser] = useState<UserState | null>(null);
   const [transactions, setTransactions] = useState<TransactionRecord[]>([]);
+  const [isLoadingHistory, setIsLoadingHistory] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const [vtuCatalog, setVtuCatalog] = useState<LiveVtuCatalog>(EMPTY_VTU_CATALOG);
   const [isLoadingPrices, setIsLoadingPrices] = useState(false);
   const [priceError, setPriceError] = useState<string | null>(null);
@@ -173,21 +191,128 @@ export function App() {
     setHeaderAvatarFailed(false);
   }, [user?.avatarUrl]);
 
+  const refreshHistoryFromDatabase = useCallback(async (userId: string) => {
+    setIsLoadingHistory(true);
+    setHistoryError(null);
+    const res = await gw<Array<{ transaction_history?: unknown }>>('/rest/v1/users', {
+      query: { select: 'transaction_history', id: `eq.${userId}` },
+    });
+    if (!res.ok) {
+      setIsLoadingHistory(false);
+      setHistoryError(res.error ?? 'Could not load transaction history. Please retry.');
+      return;
+    }
+    const row = Array.isArray(res.data) && res.data.length > 0 ? res.data[0] : undefined;
+    setTransactions(row ? parseTransactionHistory(row.transaction_history) : []);
+    setIsLoadingHistory(false);
+    setHistoryError(null);
+  }, []);
+
+  const refreshUserFromDatabase = useCallback(async (userId: string): Promise<{ ok: boolean; pinHash: string }> => {
+    const [profileRes, userRes] = await Promise.all([
+      gw<Array<{ avatar_url?: string | null }>>('/rest/v1/profiles', {
+        query: { select: 'avatar_url', id: `eq.${userId}` },
+      }),
+      gw<Array<Record<string, unknown>>>('/rest/v1/users', {
+        query: { select: '*', id: `eq.${userId}` },
+      }),
+    ]);
+
+    const strField = (row: Record<string, unknown>, ...keys: string[]): string | undefined => {
+      for (const k of keys) {
+        const v = row[k];
+        if (typeof v === 'string' && v.trim().length > 0) return v.trim();
+      }
+      return undefined;
+    };
+
+    const avatarUrl =
+      profileRes.ok && Array.isArray(profileRes.data) && profileRes.data.length > 0
+        ? profileRes.data[0]?.avatar_url?.trim() || undefined
+        : undefined;
+
+    const uRow =
+      userRes.ok && Array.isArray(userRes.data) && userRes.data.length > 0
+        ? userRes.data[0]
+        : undefined;
+
+    const remotePinHash = uRow ? strField(uRow, 'transaction_pin') ?? '' : '';
+    if (userRes.ok) {
+      setTransactionPinHash(remotePinHash);
+      setTransactions(uRow ? parseTransactionHistory(uRow.transaction_history) : []);
+      setHistoryError(null);
+    }
+
+    setUser((prev) => {
+      if (!prev || prev.id !== userId) return prev;
+      const next: UserState = {
+        ...prev,
+        avatarUrl: profileRes.ok ? avatarUrl : prev.avatarUrl,
+        permanentAccountLoaded: userRes.ok ? true : prev.permanentAccountLoaded,
+      };
+      if (uRow) {
+        const acct = strField(uRow, 'permanent_account_number');
+        const bank = strField(uRow, 'permanent_account_bank', 'permanent_bank_name', 'va_bank_name', 'bank_name');
+        const acctName = strField(uRow, 'permanent_account_name', 'va_account_name', 'account_name');
+        const vaStatus = strField(uRow, 'va_status');
+        const wb = Number(uRow.wallet_balance);
+        const cb = Number(uRow.cashback_balance);
+        next.permAccountNumber = acct && acct !== '—' ? acct : '';
+        next.permBankName = bank || '';
+        next.permAccountName = acctName;
+        next.vaStatus = vaStatus;
+        next.ninVerified =
+          uRow.nin_verified === true || String(uRow.nin_verified ?? '').toLowerCase() === 'true';
+        if (Number.isFinite(wb)) next.walletBalance = wb;
+        if (Number.isFinite(cb)) next.cashbackBalance = cb;
+      } else if (userRes.ok) {
+        next.permAccountNumber = '';
+        next.permBankName = '';
+        next.permAccountName = undefined;
+        next.vaStatus = undefined;
+        next.ninVerified = false;
+      }
+      return next;
+    });
+
+    if (uRow) {
+      const acct = strField(uRow, 'permanent_account_number');
+      if (acct && acct !== '—') {
+        const vaRes = await gw<Array<{ account_type?: string; bank_name?: string; account_name?: string }>>(
+          '/rest/v1/virtual_accounts',
+          { query: { select: '*', user_id: `eq.${userId}` } },
+        );
+        const permRow =
+          vaRes.ok && Array.isArray(vaRes.data)
+            ? vaRes.data.find((a) => (a.account_type ?? '').toLowerCase() === 'permanent')
+            : undefined;
+        if (permRow) {
+          setUser((prev) =>
+            prev && prev.id === userId && hasActivePermanentAccount(prev)
+              ? {
+                  ...prev,
+                  permBankName: prev.permBankName || permRow.bank_name || '',
+                  permAccountName: prev.permAccountName || permRow.account_name || undefined,
+                }
+              : prev,
+          );
+        }
+      }
+    }
+
+    return { ok: userRes.ok, pinHash: remotePinHash };
+  }, []);
+
   useEffect(() => {
     if (stage !== 'app' || !user?.id) return;
-    let cancelled = false;
-    (async () => {
-      const res = await gw<Array<{ avatar_url?: string | null }>>('/rest/v1/profiles', {
-        query: { select: 'avatar_url', id: `eq.${user.id}` },
-      });
-      if (cancelled || !res.ok || !Array.isArray(res.data) || res.data.length === 0) return;
-      const remoteUrl = res.data[0]?.avatar_url?.trim() || undefined;
-      setUser((prev) => (prev && prev.avatarUrl !== remoteUrl ? { ...prev, avatarUrl: remoteUrl } : prev));
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [stage, user?.id]);
+    void refreshUserFromDatabase(user.id);
+  }, [stage, user?.id, refreshUserFromDatabase]);
+
+  useEffect(() => {
+    if (stage === 'app' && page === 'history' && user?.id) {
+      void refreshHistoryFromDatabase(user.id);
+    }
+  }, [stage, page, user?.id, refreshHistoryFromDatabase]);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -196,7 +321,12 @@ export function App() {
 
   const detectedAuthNet = detectNetworkFromPhone(phone);
 
-  const enterSignedInUser = (u: GatewayUser | undefined, fallbackEmail: string, fallbackName = '', fallbackPhone = '') => {
+  const enterSignedInUser = async (
+    u: GatewayUser | undefined,
+    fallbackEmail: string,
+    fallbackName = '',
+    fallbackPhone = '',
+  ) => {
     const resolvedEmail = u?.email || fallbackEmail;
     const resolvedName =
       u?.user_metadata?.full_name ||
@@ -205,18 +335,43 @@ export function App() {
       resolvedEmail.split('@')[0] ||
       'Dr Data User';
     const resolvedPhone = u?.user_metadata?.phone || fallbackPhone;
+    const uid = u?.id;
     setUser({
-      id: u?.id,
+      id: uid,
       fullName: resolvedName,
       email: resolvedEmail,
       phone: resolvedPhone,
       avatarUrl: undefined,
       walletBalance: 0,
       cashbackBalance: 0,
-      permAccountNumber: '—',
-      permBankName: 'Pending setup',
+      permAccountNumber: '',
+      permBankName: '',
+      vaStatus: undefined,
+      ninVerified: false,
+      permanentAccountLoaded: false,
     });
-    setStage(pinHash ? 'app' : 'create_pin');
+    setPinError(null);
+    setEntryPin('');
+    setNewPin('');
+    setConfirmPin('');
+
+    if (!uid) {
+      showToast('Could not verify your account record. Please sign in again.');
+      clearSessionTokens();
+      setUser(null);
+      setStage('auth');
+      return;
+    }
+
+    const result = await refreshUserFromDatabase(uid);
+    if (!result.ok) {
+      showToast('Could not load your account settings from server. Please try again.');
+      clearSessionTokens();
+      setUser(null);
+      setStage('auth');
+      return;
+    }
+    setStage(result.pinHash ? 'enter_pin' : 'create_pin');
   };
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
@@ -285,7 +440,7 @@ export function App() {
       setRecoveryRefreshToken(null);
       setNewResetPassword('');
       setConfirmResetPassword('');
-      enterSignedInUser(userObj, otpEmail);
+      await enterSignedInUser(userObj, otpEmail);
       return;
     }
 
@@ -426,7 +581,7 @@ export function App() {
     const fallbackPhone = pendingSignIn?.phone ?? '';
     setPendingSignIn(null);
     setSessionTokens(access, refresh);
-    enterSignedInUser(userObj, targetEmail, fallbackName, fallbackPhone);
+    await enterSignedInUser(userObj, targetEmail, fallbackName, fallbackPhone);
   };
 
   const handleResendSignInOtp = async () => {
@@ -457,7 +612,7 @@ export function App() {
     if (!res.ok) return setOtpError(res.error ?? 'That code is incorrect or expired.');
     if (res.data?.access_token) {
       setSessionTokens(res.data.access_token, res.data.refresh_token ?? null);
-      enterSignedInUser(res.data.user, otpEmail, name.trim(), normalizeNigerianPhone(phone));
+      await enterSignedInUser(res.data.user, otpEmail, name.trim(), normalizeNigerianPhone(phone));
     } else {
       setAuthMode('login');
       showToast('Email verified! Please sign in.');
@@ -540,7 +695,7 @@ export function App() {
     }
   }, []);
 
-  const verifyPin = (pin: string) => pin === pinHash;
+  const verifyPin = (pin: string) => verifyTransactionPinHash(pin, transactionPinHash);
 
   const executePurchase = async (p: {
     serviceType: TransactionRecord['serviceType'];
@@ -594,8 +749,10 @@ export function App() {
 
     const tokenOrDetails = 'Delivered instantly via Dr Data';
     const tx: TransactionRecord = {
-      id: crypto.randomUUID(),
+      id: reference,
+      orderId: reference,
       reference,
+      listKey: reference,
       serviceType: p.serviceType,
       provider: p.provider,
       recipient: p.recipient,
@@ -607,7 +764,7 @@ export function App() {
       title: p.title,
       createdAt: new Date().toLocaleString(),
     };
-    // Never add cashback locally — refresh authoritative balances from public.users.
+    // Refresh authoritative balances and read-only transaction_history from public.users.
     if (user.id) {
       const balRes = await gw<Array<{ wallet_balance?: number; cashback_balance?: number }>>(
         '/rest/v1/users',
@@ -625,8 +782,8 @@ export function App() {
             : prev,
         );
       }
+      await refreshHistoryFromDatabase(user.id);
     }
-    setTransactions((prev) => [tx, ...prev]);
     setDailyCalls((c) => c + 1);
     setActiveReceipt(tx);
     showToast(`${p.title} successful`);
@@ -664,60 +821,22 @@ export function App() {
       return;
     }
     const parsed = parseVirtualAccountResponse(res.data, `Dr Data / ${user.fullName}`, false);
+    if (user.id) {
+      // Always re-read public.users as the single source of truth (no local flags).
+      await refreshUserFromDatabase(user.id);
+    }
+    setIsCreatingPermanent(false);
+    setPermanentError(null);
     if (parsed.accountNumber) {
-      setUser({
-        ...user,
-        permAccountNumber: parsed.accountNumber,
-        permBankName: parsed.bankName,
-        permAccountName: parsed.accountName,
-      });
-      setIsCreatingPermanent(false);
-      setPermanentError(null);
       showToast(`Permanent account created: ${parsed.accountNumber}`);
       return;
     }
-    if (user.id) {
-      const userRowRes = await gw<Array<{ permanent_account_number?: string; va_started_at?: string }>>(
-        '/rest/v1/users',
-        { query: { select: 'permanent_account_number,va_started_at', id: `eq.${user.id}` } },
-      );
-      const userRowAcct = Array.isArray(userRowRes.data)
-        ? userRowRes.data[0]?.permanent_account_number
-        : undefined;
-      if (userRowAcct) {
-        setUser({
-          ...user,
-          permAccountNumber: userRowAcct,
-          permBankName: 'Dedicated Virtual Account',
-        });
-        setIsCreatingPermanent(false);
-        setPermanentError(null);
-        showToast(`Permanent account created: ${userRowAcct}`);
-        return;
-      }
-      const vaRes = await gw<Array<{ account_number?: string; bank_name?: string; account_type?: string }>>(
-        '/rest/v1/virtual_accounts',
-        { query: { select: '*', user_id: `eq.${user.id}` } },
-      );
-      const permRow = Array.isArray(vaRes.data)
-        ? vaRes.data.find((a) => (a.account_type ?? '').toLowerCase() === 'permanent' && a.account_number)
-        : undefined;
-      if (permRow?.account_number) {
-        setUser({
-          ...user,
-          permAccountNumber: permRow.account_number,
-          permBankName: permRow.bank_name || 'Dedicated Virtual Account',
-        });
-        setIsCreatingPermanent(false);
-        setPermanentError(null);
-        showToast(`Permanent account created: ${permRow.account_number}`);
-        return;
-      }
+    if (parsed.errorMessage) {
+      setPermanentError(parsed.errorMessage);
+      showToast(parsed.errorMessage);
+      return;
     }
-    const msg = parsed.errorMessage ?? 'Server did not return a permanent account number.';
-    setIsCreatingPermanent(false);
-    setPermanentError(msg);
-    showToast(msg);
+    showToast('Account status refreshed from server.');
   };
 
   const handleGenerateDynamicAccount = async (amt: number) => {
@@ -766,9 +885,11 @@ export function App() {
 
   const creditWallet = (amount: number) => {
     if (!user || amount <= 0) return;
+    const ref = `FND-${Date.now()}`;
     const tx: TransactionRecord = {
-      id: crypto.randomUUID(),
-      reference: `FND-${Date.now()}`,
+      id: ref,
+      reference: ref,
+      listKey: ref,
       serviceType: 'WALLET_FUNDING',
       provider: 'Dynamic Account',
       recipient: user.permAccountNumber,
@@ -779,8 +900,10 @@ export function App() {
       createdAt: new Date().toLocaleString(),
     };
     setUser({ ...user, walletBalance: user.walletBalance + amount });
-    setTransactions((prev) => [tx, ...prev]);
     setActiveReceipt(tx);
+    if (user.id) {
+      void refreshHistoryFromDatabase(user.id);
+    }
     showToast(`Credited ${formatNaira(amount)}`);
   };
 
@@ -1064,12 +1187,31 @@ export function App() {
     return (
       <div className="min-h-screen flex items-center justify-center p-6">
         <form
-          onSubmit={(e) => {
+          onSubmit={async (e) => {
             e.preventDefault();
+            setPinError(null);
             if (newPin.length !== 4 || newPin !== confirmPin) {
-              return showToast('Enter matching 4-digit PINs.');
+              const msg = 'Enter matching 4-digit PINs.';
+              setPinError(msg);
+              return showToast(msg);
             }
-            setPinHash(newPin);
+            if (!user?.id) {
+              const msg = 'Session expired. Please sign in again.';
+              setPinError(msg);
+              return showToast(msg);
+            }
+            setPinBusy(true);
+            const hashed = await hashTransactionPin(newPin);
+            const saveRes = await saveTransactionPinHash(user.id, hashed);
+            setPinBusy(false);
+            if (!saveRes.ok) {
+              const msg = saveRes.error ?? 'Could not save transaction PIN.';
+              setPinError(msg);
+              return showToast(msg);
+            }
+            setTransactionPinHash(hashed);
+            setNewPin('');
+            setConfirmPin('');
             setStage('app');
           }}
           className="w-full max-w-sm rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-6 space-y-4 text-center"
@@ -1079,22 +1221,89 @@ export function App() {
           <p className="text-xs text-slate-500">Required to authorize airtime, data, and bill orders.</p>
           <input
             type="password"
+            inputMode="numeric"
             maxLength={4}
             value={newPin}
-            onChange={(e) => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+            onChange={(e) => {
+              setNewPin(e.target.value.replace(/\D/g, '').slice(0, 4));
+              setPinError(null);
+            }}
             placeholder="New PIN"
             className="w-full text-center tracking-[0.4em] rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-4 py-3 font-mono"
           />
           <input
             type="password"
+            inputMode="numeric"
             maxLength={4}
             value={confirmPin}
-            onChange={(e) => setConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+            onChange={(e) => {
+              setConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 4));
+              setPinError(null);
+            }}
             placeholder="Confirm PIN"
             className="w-full text-center tracking-[0.4em] rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-4 py-3 font-mono"
           />
-          <button type="submit" className="w-full rounded-xl bg-brand text-white py-3 text-sm font-semibold">
-            Save PIN &amp; Enter Dashboard
+          {pinError && <p className="text-xs text-red-500">{pinError}</p>}
+          <button
+            type="submit"
+            disabled={pinBusy}
+            className="w-full rounded-xl bg-brand disabled:opacity-60 text-white py-3 text-sm font-semibold"
+          >
+            {pinBusy ? 'Saving PIN...' : 'Save PIN & Enter Dashboard'}
+          </button>
+        </form>
+        {toast && <ToastBanner message={toast} />}
+      </div>
+    );
+  }
+
+  if (stage === 'enter_pin') {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-6">
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setPinError(null);
+            if (entryPin.length !== 4) {
+              setPinError('Enter your 4-digit Transaction PIN.');
+              return;
+            }
+            setPinBusy(true);
+            const ok = await verifyTransactionPinHash(entryPin, transactionPinHash);
+            setPinBusy(false);
+            if (!ok) {
+              setPinError('Incorrect Transaction PIN.');
+              setEntryPin('');
+              return;
+            }
+            setEntryPin('');
+            setStage('app');
+          }}
+          className="w-full max-w-sm rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-6 space-y-4 text-center"
+        >
+          <div className="flex justify-center"><DrDataLogo size={52} /></div>
+          <h2 className="text-xl font-bold">Enter Transaction PIN</h2>
+          <p className="text-xs text-slate-500">Enter your existing 4-digit PIN to access your account.</p>
+          <input
+            type="password"
+            inputMode="numeric"
+            maxLength={4}
+            autoFocus
+            value={entryPin}
+            onChange={(e) => {
+              setEntryPin(e.target.value.replace(/\D/g, '').slice(0, 4));
+              setPinError(null);
+            }}
+            placeholder="••••"
+            className="w-full text-center tracking-[0.5em] text-xl rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-4 py-3 font-mono"
+          />
+          {pinError && <p className="text-xs text-red-500">{pinError}</p>}
+          <button
+            type="submit"
+            disabled={pinBusy}
+            className="w-full rounded-xl bg-brand disabled:opacity-60 text-white py-3 text-sm font-semibold"
+          >
+            {pinBusy ? 'Verifying...' : 'Unlock Account'}
           </button>
         </form>
         {toast && <ToastBanner message={toast} />}
@@ -1191,7 +1400,7 @@ export function App() {
                 onClick={() => setPage('security')}
                 title="Profile & Security"
                 aria-label="Open profile and security"
-                className="relative w-9 h-9 rounded-full bg-brand-light dark:bg-brand-dark/50 text-brand flex items-center justify-center font-bold text-xs overflow-visible border border-slate-200 dark:border-navy-outline shrink-0"
+                className="relative w-9 h-9 rounded-full bg-gradient-to-b from-[#10B981] to-[#0E7490] text-white flex items-center justify-center font-bold text-xs overflow-visible border border-white/90 shrink-0"
               >
                 <span className="w-full h-full rounded-full overflow-hidden flex items-center justify-center">
                   {user.avatarUrl && !headerAvatarFailed ? (
@@ -1210,7 +1419,7 @@ export function App() {
                       .join('') || 'DD'
                   )}
                 </span>
-                <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-brand text-white flex items-center justify-center border border-white dark:border-navy-surface">
+                <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-[#10B981] text-white flex items-center justify-center border border-white dark:border-navy-surface">
                   <Camera className="w-2.5 h-2.5" />
                 </span>
               </button>
@@ -1285,16 +1494,21 @@ export function App() {
                 <div className="rounded-3xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-6 flex flex-col justify-between gap-3">
                   <div className="text-xs font-semibold text-brand">Permanent Virtual Account</div>
                   <div className="text-2xl font-extrabold font-mono">
-                    {user.permAccountNumber && user.permAccountNumber !== '—' ? user.permAccountNumber : 'Not created yet'}
+                    {hasActivePermanentAccount(user)
+                      ? user.permAccountNumber
+                      : !user.permanentAccountLoaded
+                        ? 'Checking account...'
+                        : 'Not created yet'}
                   </div>
                   <div className="text-xs text-slate-500">
-                    {user.permBankName} • Dr Data / {user.fullName}
+                    {user.permBankName || 'Dedicated Virtual Account'} • {user.permAccountName || `Dr Data / ${user.fullName}`}
+                    {hasActivePermanentAccount(user) && user.vaStatus ? ` • ${user.vaStatus}` : ''}
                   </div>
                   {permanentError && (
                     <div className="text-xs font-medium text-red-600 dark:text-red-400">{permanentError}</div>
                   )}
                   <div className="flex gap-2">
-                    {user.permAccountNumber && user.permAccountNumber !== '—' ? (
+                    {hasActivePermanentAccount(user) ? (
                       <button
                         onClick={() => {
                           navigator.clipboard?.writeText(user.permAccountNumber);
@@ -1304,7 +1518,7 @@ export function App() {
                       >
                         <Copy className="w-3.5 h-3.5" /> Copy
                       </button>
-                    ) : (
+                    ) : user.permanentAccountLoaded ? (
                       <button
                         disabled={isCreatingPermanent}
                         onClick={() => handleCreatePermanentAccount()}
@@ -1313,7 +1527,7 @@ export function App() {
                         <Building2 className="w-3.5 h-3.5" />
                         {isCreatingPermanent ? 'Creating...' : 'Create Permanent Account'}
                       </button>
-                    )}
+                    ) : null}
                     <button
                       onClick={() => setPage('dynamic')}
                       className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 dark:border-navy-outline px-3 py-2 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-navy-card"
@@ -1363,17 +1577,17 @@ export function App() {
                   ) : (
                     transactions.slice(0, 5).map((tx) => (
                       <div
-                        key={tx.id}
+                        key={tx.listKey || tx.orderId || tx.reference || tx.id}
                         onClick={() => setActiveReceipt(tx)}
                         className="cursor-pointer rounded-xl hover:bg-slate-50 dark:hover:bg-navy-card p-3 flex items-center gap-3"
                       >
-                        <ProviderBadge code={tx.provider} size="sm" />
+                        {tx.provider && <ProviderBadge code={tx.provider} size="sm" />}
                         <div className="flex-1 min-w-0">
-                          <div className="font-semibold text-sm truncate">{tx.title}</div>
-                          <div className="text-xs text-slate-500">{tx.recipient}</div>
+                          <div className="font-semibold text-sm truncate">{tx.title || 'Transaction'}</div>
+                          {tx.recipient && <div className="text-xs text-slate-500 truncate">{tx.recipient}</div>}
                         </div>
                         <div className="font-bold text-sm font-tabular">
-                          {tx.serviceType === 'WALLET_FUNDING' ? '+' : '-'}
+                          {(tx.serviceType || '').toUpperCase() === 'WALLET_FUNDING' ? '+' : '-'}
                           {formatNaira(tx.amount)}
                         </div>
                       </div>
@@ -1424,14 +1638,16 @@ export function App() {
           {page === 'dynamic' && user && (
             <DynamicAccountView
               permanentAccount={
-                user.permAccountNumber && user.permAccountNumber !== '—'
+                hasActivePermanentAccount(user)
                   ? {
-                      bank: user.permBankName,
+                      bank: user.permBankName || 'Dedicated Virtual Account',
                       number: user.permAccountNumber,
-                      name: `Dr Data / ${user.fullName}`,
+                      name: user.permAccountName || `Dr Data / ${user.fullName}`,
+                      status: user.vaStatus,
                     }
                   : null
               }
+              permanentAccountLoaded={Boolean(user.permanentAccountLoaded)}
               dynamicAccount={dynamicAccount}
               isCreatingPermanent={isCreatingPermanent}
               permanentError={permanentError}
@@ -1443,12 +1659,15 @@ export function App() {
               onToast={showToast}
             />
           )}
-          {page === 'history' && (
+          {page === 'history' && user && (
             <HistoryView
               transactions={transactions}
+              isLoading={isLoadingHistory}
+              error={historyError}
+              onRefresh={() => {
+                if (user.id) void refreshHistoryFromDatabase(user.id);
+              }}
               onOpenReceipt={setActiveReceipt}
-              onDelete={(id) => setTransactions((prev) => prev.filter((t) => t.id !== id))}
-              onClearAll={() => setTransactions([])}
             />
           )}
           {page === 'forum' && user && (
@@ -1530,11 +1749,19 @@ export function App() {
               onCreatePermanent={handleCreatePermanentAccount}
               onToggleDark={() => setDarkMode(!darkMode)}
               onLockNow={() => setLocked(true)}
-              onChangePin={(oldP, newP) => {
-                if (oldP !== pinHash || newP.length !== 4) {
-                  return showToast('Current PIN incorrect or new PIN invalid.');
+              onChangePin={async (oldP, newP) => {
+                if (!user.id) return showToast('Session expired. Please sign in again.');
+                if (newP.length !== 4) return showToast('New PIN must be exactly 4 digits.');
+                const oldOk = await verifyTransactionPinHash(oldP, transactionPinHash);
+                if (!oldOk) {
+                  return showToast('Current PIN is incorrect.');
                 }
-                setPinHash(newP);
+                const hashed = await hashTransactionPin(newP);
+                const saveRes = await saveTransactionPinHash(user.id, hashed);
+                if (!saveRes.ok) {
+                  return showToast(saveRes.error ?? 'Could not update transaction PIN.');
+                }
+                setTransactionPinHash(hashed);
                 showToast('Transaction PIN updated');
               }}
               onUploadAvatarFile={async (file) => {
@@ -1553,27 +1780,6 @@ export function App() {
                   return showToast(res.error);
                 }
                 setUser((prev) => (prev ? { ...prev, avatarUrl: res.url } : prev));
-                showToast(hadAvatar ? 'Profile picture updated' : 'Profile picture added');
-              }}
-              onUpdateAvatarUrl={async (url) => {
-                const clean = url.trim();
-                if (!clean.startsWith('https://')) {
-                  const msg = 'Enter an https:// image URL.';
-                  setAvatarError(msg);
-                  return showToast(msg);
-                }
-                if (!user.id) return showToast('Please sign in again to update your profile picture.');
-                const hadAvatar = Boolean(user.avatarUrl);
-                setIsUploadingAvatar(true);
-                setAvatarError(null);
-                const res = await saveAvatarUrl(user.id, clean);
-                setIsUploadingAvatar(false);
-                if (!res.ok) {
-                  const msg = res.error ?? 'Could not save profile picture.';
-                  setAvatarError(msg);
-                  return showToast(msg);
-                }
-                setUser((prev) => (prev ? { ...prev, avatarUrl: clean } : prev));
                 showToast(hadAvatar ? 'Profile picture updated' : 'Profile picture added');
               }}
               onRemoveAvatar={async () => {
@@ -1603,6 +1809,10 @@ export function App() {
                 clearSessionTokens();
                 setRecoveryAccessToken(null);
                 setRecoveryRefreshToken(null);
+                setTransactionPinHash('');
+                setTransactions([]);
+                setHistoryError(null);
+                setPinError(null);
                 setUser(null);
                 setAuthMode('login');
                 setStage('auth');
@@ -1613,6 +1823,10 @@ export function App() {
                 clearSessionTokens();
                 setRecoveryAccessToken(null);
                 setRecoveryRefreshToken(null);
+                setTransactionPinHash('');
+                setTransactions([]);
+                setHistoryError(null);
+                setPinError(null);
                 setUser(null);
                 setAuthMode('login');
                 setStage('auth');
@@ -1631,9 +1845,10 @@ export function App() {
       {locked && (
         <div className="fixed inset-0 z-50 bg-[#F7F9FC]/95 dark:bg-[#0A192F]/95 backdrop-blur flex items-center justify-center p-6">
           <form
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
-              if (lockPin === pinHash) {
+              const ok = await verifyTransactionPinHash(lockPin, transactionPinHash);
+              if (ok) {
                 setLocked(false);
                 setLockPin('');
               } else {

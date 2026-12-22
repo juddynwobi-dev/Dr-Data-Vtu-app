@@ -65,19 +65,27 @@ export const EMPTY_VTU_CATALOG: LiveVtuCatalog = {
   electricityRates: [],
 };
 
+export interface TransactionExtraField {
+  label: string;
+  value: string;
+}
+
 export interface TransactionRecord {
   id: string;
+  orderId?: string;
   reference: string;
-  serviceType: 'AIRTIME' | 'DATA' | 'ELECTRICITY' | 'CABLE_TV' | 'EDUCATION' | 'WALLET_FUNDING';
+  listKey: string;
+  serviceType: string;
   provider: string;
   recipient: string;
   amount: number;
   discountOrCashback: number;
-  status: 'SUCCESS' | 'PENDING' | 'FAILED';
+  status: string;
   tokenOrDetails?: string;
   customerName?: string;
   title: string;
   createdAt: string;
+  extraFields?: TransactionExtraField[];
 }
 
 export interface ForumReply {

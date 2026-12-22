@@ -89,20 +89,24 @@ export const PinConfirmModal: React.FC<{
   title: string;
   subtitle: string;
   providerCode?: string;
-  verifyPin: (pin: string) => boolean;
+  verifyPin: (pin: string) => boolean | Promise<boolean>;
   onConfirm: () => void;
   onClose: () => void;
 }> = ({ title, subtitle, providerCode, verifyPin, onConfirm, onClose }) => {
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
+  const [checking, setChecking] = useState(false);
 
-  const submit = (e: React.FormEvent) => {
+  const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (pin.length !== 4) {
       setError('Enter your 4-digit Transaction PIN.');
       return;
     }
-    if (verifyPin(pin)) {
+    setChecking(true);
+    const ok = await verifyPin(pin);
+    setChecking(false);
+    if (ok) {
       onConfirm();
     } else {
       setError('Incorrect Transaction PIN.');
@@ -153,9 +157,10 @@ export const PinConfirmModal: React.FC<{
           </button>
           <button
             type="submit"
-            className="flex-1 rounded-xl bg-brand hover:bg-brand-dark text-white py-2.5 text-sm font-semibold"
+            disabled={checking}
+            className="flex-1 rounded-xl bg-brand hover:bg-brand-dark disabled:opacity-60 text-white py-2.5 text-sm font-semibold"
           >
-            Confirm &amp; Pay
+            {checking ? 'Verifying...' : 'Confirm & Pay'}
           </button>
         </div>
       </form>
@@ -170,23 +175,27 @@ export const ReceiptModal: React.FC<{
 }> = ({ tx, onClose, onToast }) => {
   const receiptText = [
     'Dr Data Transaction Receipt',
-    `Service: ${tx.title}`,
-    `Provider: ${tx.provider}`,
-    `Recipient: ${tx.recipient}`,
+    `Service: ${tx.title || 'Transaction'}`,
+    tx.provider ? `Provider: ${tx.provider}` : null,
+    tx.recipient ? `Recipient: ${tx.recipient}` : null,
     `Amount: ${formatNaira(tx.amount)}`,
     tx.discountOrCashback > 0 ? `Cashback: ${formatNaira(tx.discountOrCashback)}` : null,
-    `Status: ${tx.status}`,
-    `Reference: ${tx.reference}`,
+    `Status: ${tx.status || 'UNKNOWN'}`,
+    tx.orderId ? `Order ID: ${tx.orderId}` : null,
+    tx.reference ? `Reference: ${tx.reference}` : null,
+    tx.createdAt ? `Date: ${tx.createdAt}` : null,
+    ...(tx.extraFields ?? []).filter((f) => f.value).map((f) => `${f.label}: ${f.value}`),
     tx.tokenOrDetails ? `Details: ${tx.tokenOrDetails}` : null,
     `— ${SUPPORT_INFO.footer}`,
   ]
     .filter(Boolean)
     .join('\n');
 
+  const statusUpper = (tx.status || '').toUpperCase();
   const Icon =
-    tx.status === 'SUCCESS' ? CheckCircle2 : tx.status === 'PENDING' ? Clock : XCircle;
+    statusUpper === 'SUCCESS' ? CheckCircle2 : statusUpper === 'PENDING' ? Clock : XCircle;
   const color =
-    tx.status === 'SUCCESS' ? 'text-blue-500' : tx.status === 'PENDING' ? 'text-amber-500' : 'text-red-500';
+    statusUpper === 'SUCCESS' ? 'text-blue-500' : statusUpper === 'PENDING' ? 'text-amber-500' : 'text-red-500';
 
   const handleShare = async () => {
     if (navigator.share) {
@@ -199,7 +208,7 @@ export const ReceiptModal: React.FC<{
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-md rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-6 space-y-4 shadow-2xl">
+      <div className="w-full max-w-md rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto">
         <div className="flex justify-end">
           <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-navy-card">
             <X className="w-4 h-4" />
@@ -207,20 +216,24 @@ export const ReceiptModal: React.FC<{
         </div>
         <div className="text-center space-y-1">
           <div className="flex items-center justify-center gap-3 mb-1">
-            <ProviderBadge code={tx.provider} size="lg" />
+            {tx.provider && <ProviderBadge code={tx.provider} size="lg" />}
             <Icon className={`w-12 h-12 ${color}`} />
           </div>
-          <h3 className="font-bold text-lg">{tx.title}</h3>
+          <h3 className="font-bold text-lg">{tx.title || 'Transaction'}</h3>
           <div className="text-2xl font-extrabold text-brand font-tabular">{formatNaira(tx.amount)}</div>
         </div>
         <div className="space-y-2 text-xs border-y border-slate-200 dark:border-navy-outline py-3">
-          <Row label="Status" value={tx.status} />
-          <Row label="Provider" value={tx.provider} />
-          <Row label="Recipient" value={tx.recipient} />
+          <Row label="Status" value={tx.status || 'UNKNOWN'} />
+          {tx.provider && <Row label="Provider" value={tx.provider} />}
+          {tx.recipient && <Row label="Recipient" value={tx.recipient} />}
           {tx.customerName && <Row label="Customer" value={tx.customerName} />}
           {tx.discountOrCashback > 0 && <Row label="Cashback" value={`+${formatNaira(tx.discountOrCashback)}`} />}
-          <Row label="Reference" value={tx.reference} mono />
-          <Row label="Date" value={tx.createdAt} />
+          {tx.orderId && <Row label="Order ID" value={tx.orderId} mono />}
+          {tx.reference && <Row label="Reference" value={tx.reference} mono />}
+          {tx.createdAt && <Row label="Date" value={tx.createdAt} />}
+          {(tx.extraFields ?? []).map((f) =>
+            f.value ? <Row key={`${f.label}-${f.value}`} label={f.label} value={f.value} /> : null,
+          )}
         </div>
         {tx.tokenOrDetails && (
           <div className="rounded-xl bg-brand-light/70 dark:bg-brand-dark/30 p-3 text-xs">

@@ -42,6 +42,7 @@ enum class AppStage {
     SPLASH,
     AUTH,
     CREATE_PIN,
+    ENTER_PIN,
     READY
 }
 
@@ -118,9 +119,28 @@ data class DrDataUiState(
     val emailChangeCountdownNonce: Int = 0,
     val isCreatingPermanentAccount: Boolean = false,
     val permanentAccountError: String? = null,
+    val permanentAccountLoaded: Boolean = false,
+    val permBankName: String? = null,
+    val permAccountNumber: String? = null,
+    val permAccountName: String? = null,
+    val vaStatus: String? = null,
+    val ninVerified: Boolean = false,
+    val transactionPinHash: String? = null,
+    val pinLoaded: Boolean = false,
+    val isLoadingHistory: Boolean = false,
+    val historyError: String? = null,
+    val historyLoaded: Boolean = false,
     val isCreatingDynamicAccount: Boolean = false,
     val dynamicAccountError: String? = null
 ) {
+    val hasTransactionPin: Boolean
+        get() = !transactionPinHash.isNullOrBlank()
+
+    // Decide permanent account solely from users.permanent_account_number.
+    val hasActivePermanentAccount: Boolean
+        get() = !permAccountNumber.isNullOrBlank() &&
+            permAccountNumber.trim() != "—"
+
     val unreadNotificationsCount: Int
         get() = notifications.count { !it.isRead }
 

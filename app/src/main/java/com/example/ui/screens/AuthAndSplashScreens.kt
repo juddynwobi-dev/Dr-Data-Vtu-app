@@ -703,6 +703,7 @@ fun AuthScreen(
 
 @Composable
 fun CreatePinScreen(
+    isLoading: Boolean = false,
     errorMessage: String?,
     onCreatePin: (String, String) -> Unit
 ) {
@@ -753,7 +754,7 @@ fun CreatePinScreen(
                     label = { Text("Confirm 4-digit PIN") },
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { onCreatePin(pin, confirmPin) }),
+                    keyboardActions = KeyboardActions(onDone = { if (!isLoading) onCreatePin(pin, confirmPin) }),
                     singleLine = true,
                     textStyle = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFontFamily, letterSpacing = 6.sp),
                     modifier = Modifier.fillMaxWidth().testTag("create_pin_confirm_input"),
@@ -764,10 +765,89 @@ fun CreatePinScreen(
                 }
                 Button(
                     onClick = { onCreatePin(pin, confirmPin) },
+                    enabled = !isLoading,
                     modifier = Modifier.fillMaxWidth().height(52.dp).testTag("create_pin_submit_btn"),
                     shape = RoundedCornerShape(14.dp)
                 ) {
-                    Text("Save PIN & Continue", fontWeight = FontWeight.Bold)
+                    if (isLoading) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
+                    } else {
+                        Text("Save PIN & Continue", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun EnterPinScreen(
+    userName: String,
+    errorMessage: String?,
+    onEnterPin: (String) -> Boolean,
+    onLogout: () -> Unit
+) {
+    var pin by remember { mutableStateOf("") }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .safeDrawingPadding()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Card(
+            modifier = Modifier.fillMaxWidth().widthIn(max = 460.dp),
+            shape = RoundedCornerShape(28.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+        ) {
+            Column(
+                modifier = Modifier.padding(26.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                DrDataLogoMark(size = 58.dp)
+                Text("Enter Transaction PIN", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "Welcome back, $userName. Enter your existing 4-digit PIN to continue.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+                OutlinedTextField(
+                    value = pin,
+                    onValueChange = {
+                        if (it.length <= 4 && it.all(Char::isDigit)) {
+                            pin = it
+                            if (it.length == 4) {
+                                if (!onEnterPin(it)) pin = ""
+                            }
+                        }
+                    },
+                    label = { Text("4-digit Transaction PIN") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { if (!onEnterPin(pin)) pin = "" }),
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFontFamily, letterSpacing = 6.sp),
+                    modifier = Modifier.fillMaxWidth().testTag("enter_pin_input"),
+                    shape = RoundedCornerShape(14.dp)
+                )
+                errorMessage?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+                Button(
+                    onClick = { if (!onEnterPin(pin)) pin = "" },
+                    enabled = pin.length == 4,
+                    modifier = Modifier.fillMaxWidth().height(52.dp).testTag("enter_pin_submit_btn"),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Text("Continue", fontWeight = FontWeight.Bold)
+                }
+                TextButton(onClick = onLogout) {
+                    Text("Switch account / Sign out")
                 }
             }
         }

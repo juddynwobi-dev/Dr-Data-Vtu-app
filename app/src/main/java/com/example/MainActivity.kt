@@ -162,8 +162,15 @@ private fun DrDataRoot(viewModel: DrDataViewModel) {
                 onEmailEdited = viewModel::clearAuthEmailError
             )
             AppStage.CREATE_PIN -> CreatePinScreen(
+                isLoading = state.isLoading,
                 errorMessage = state.errorMessage,
                 onCreatePin = viewModel::createPin
+            )
+            AppStage.ENTER_PIN -> com.example.ui.screens.EnterPinScreen(
+                userName = state.profile?.fullName?.ifBlank { "User" } ?: "User",
+                errorMessage = state.errorMessage,
+                onEnterPin = viewModel::unlockEntryPin,
+                onLogout = viewModel::logout
             )
             AppStage.READY -> {
                 val navController = rememberNavController()
@@ -220,8 +227,6 @@ private fun DrDataRoot(viewModel: DrDataViewModel) {
                                     },
                                     onOpenReceipt = viewModel::openReceipt,
                                     onCreatePermanentAccount = viewModel::createPermanentAccount,
-                                    onUpdateAvatarUri = viewModel::updateAvatarFromUri,
-                                    onUpdateAvatarUrl = viewModel::updateAvatarFromUrl,
                                     onRemoveAvatar = viewModel::removeAvatar,
                                     onUpdatePreference = viewModel::updatePreference,
                                     onLockAppNow = viewModel::lockAppNow,
@@ -329,8 +334,7 @@ private fun DrDataRoot(viewModel: DrDataViewModel) {
                                     state = state,
                                     onSelectFilter = viewModel::selectTxFilter,
                                     onOpenReceipt = viewModel::openReceipt,
-                                    onDeleteTx = viewModel::deleteTransaction,
-                                    onClearAll = viewModel::clearAllTransactions
+                                    onRefreshHistory = viewModel::refreshTransactionHistory
                                 )
                             }
                             composable<RouteNotifications> {
@@ -369,7 +373,8 @@ private fun DrDataRoot(viewModel: DrDataViewModel) {
                                     onToggleDarkMode = viewModel::setDarkModeOverride,
                                     onLockAppNow = viewModel::lockAppNow,
                                     onUpdateAvatarUri = viewModel::updateAvatarFromUri,
-                                    onUpdateAvatarUrl = viewModel::updateAvatarFromUrl,
+                                    onUpdateAvatarCameraUri = viewModel::updateAvatarFromCameraUri,
+                                    onCameraError = viewModel::reportCameraError,
                                     onRemoveAvatar = viewModel::removeAvatar,
                                     onVerifyNin = viewModel::verifyNin,
                                     onChangePin = viewModel::changePin,

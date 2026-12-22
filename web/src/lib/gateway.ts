@@ -1,3 +1,5 @@
+import type { TransactionExtraField, TransactionRecord } from './catalog';
+
 export const GATEWAY_URL =
   'https://ogqvphevsfqquevqzvga.supabase.co/functions/v1/swift-processor';
 
@@ -571,5 +573,265 @@ export async function checkEmailRegistered(email: string): Promise<boolean | nul
   if (!res.ok) return null;
   return typeof res.data === 'boolean' ? res.data : null;
 }
+
+// --- Cross-platform salted Transaction PIN hashing (matches Android PinHasher) ---
+// Format: sha256$<32-hex-salt>$<64-hex-sha256(salt:pin)>
+
+async function sha256Hex(input: string): Promise<string> {
+  const data = new TextEncoder().encode(input);
+  const hashBuffer = await crypto.subtle.digest('SHA-256', data);
+  const bytes = new Uint8Array(hashBuffer);
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function constantTimeEquals(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+export async function hashTransactionPin(pin: string): Promise<string> {
+  const saltBytes = new Uint8Array(16);
+  crypto.getRandomValues(saltBytes);
+  const saltHex = Array.from(saltBytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  const digestHex = await sha256Hex(`${saltHex}:${pin}`);
+  return `sha256$${saltHex}$${digestHex}`;
+}
+
+export async function verifyTransactionPinHash(
+  pin: string,
+  storedHash: string | null | undefined,
+): Promise<boolean> {
+  if (!/^\d{4}$/.test(pin)) return false;
+  const trimmed = (storedHash ?? '').trim();
+  if (!trimmed) return false;
+
+  if (trimmed.startsWith('sha256$')) {
+    const parts = trimmed.split('$');
+    if (parts.length !== 3 || !parts[1] || !parts[2]) return false;
+    const actual = (await sha256Hex(`${parts[1]}:${pin}`)).toLowerCase();
+    return constantTimeEquals(actual, parts[2].toLowerCase());
+  }
+  // Support legacy "<salt>:<64-hex-sha256>" format if already present in DB
+  const colonIdx = trimmed.indexOf(':');
+  if (colonIdx > 0 && trimmed.length - colonIdx - 1 === 64) {
+    const salt = trimmed.slice(0, colonIdx);
+    const expected = trimmed.slice(colonIdx + 1).toLowerCase();
+    const actual = (await sha256Hex(`${salt}:${pin}`)).toLowerCase();
+    return constantTimeEquals(actual, expected);
+  }
+  return false;
+}
+
+export async function saveTransactionPinHash(
+  userId: string,
+  hashedPin: string,
+): Promise<{ ok: boolean; error: string | null }> {
+  if (!userId) return { ok: false, error: 'Please sign in to save your transaction PIN.' };
+  const res = await gw<Array<{ id?: string; transaction_pin?: string | null }>>('/rest/v1/users', {
+    method: 'PATCH',
+    query: { id: `eq.${userId}` },
+    prefer: 'return=representation',
+    body: { transaction_pin: hashedPin },
+  });
+  if (!res.ok) {
+    return { ok: false, error: res.error ?? 'Could not save transaction PIN. Please try again.' };
+  }
+  if (!Array.isArray(res.data) || res.data.length === 0 || !res.data[0]?.transaction_pin?.trim()) {
+    return {
+      ok: false,
+      error: 'Transaction PIN was not saved by the server. Please verify your session and try again.',
+    };
+  }
+  return { ok: true, error: null };
+}
+
+// --- Read-only defensive parser for public.users.transaction_history (max 200) ---
+
+const KNOWN_TX_KEYS = new Set([
+  'id',
+  'order_id',
+  'orderid',
+  'reference',
+  'ref',
+  'request_id',
+  'service_type',
+  'servicetype',
+  'type',
+  'category',
+  'provider',
+  'network',
+  'service_id',
+  'serviceid',
+  'service',
+  'recipient',
+  'phone',
+  'meter_number',
+  'smartcard',
+  'target',
+  'account_number',
+  'amount',
+  'price',
+  'value',
+  'total',
+  'cashback',
+  'discount',
+  'discount_or_cashback',
+  'cashback_amount',
+  'status',
+  'state',
+  'token',
+  'pin',
+  'details',
+  'token_or_details',
+  'message',
+  'description',
+  'customer_name',
+  'customername',
+  'title',
+  'plan',
+  'plan_name',
+  'created_at',
+  'createdat',
+  'date',
+  'timestamp',
+]);
+
+function readTxString(obj: Record<string, unknown>, ...keys: string[]): string {
+  for (const k of keys) {
+    const v = obj[k];
+    if (typeof v === 'string' && v.trim() && v.trim().toLowerCase() !== 'null') {
+      return v.trim();
+    }
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      return String(v);
+    }
+  }
+  return '';
+}
+
+function readTxNumber(obj: Record<string, unknown>, ...keys: string[]): number {
+  for (const k of keys) {
+    const v = obj[k];
+    if (typeof v === 'number' && Number.isFinite(v)) return v;
+    if (typeof v === 'string' && v.trim()) {
+      const cleaned = v.replace(/[₦,\s]/g, '');
+      const parsed = Number(cleaned);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+  }
+  return 0;
+}
+
+function formatExtraLabel(key: string): string {
+  return key
+    .replace(/[_-]+/g, ' ')
+    .trim()
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+export function normalizeTxServiceType(raw: string): string {
+  const v = raw.trim().toUpperCase().replace(/[\s-]+/g, '_');
+  if (!v) return '';
+  if (v.includes('AIRTIME')) return 'AIRTIME';
+  if (v.includes('DATA')) return 'DATA';
+  if (v.includes('ELECTRIC') || v.includes('POWER') || v.includes('METER')) return 'ELECTRICITY';
+  if (v.includes('CABLE') || v.includes('TV') || v.includes('DSTV') || v.includes('GOTV')) return 'CABLE_TV';
+  if (v.includes('EDU') || v.includes('EXAM') || v.includes('WAEC') || v.includes('NECO') || v.includes('JAMB')) {
+    return 'EDUCATION';
+  }
+  if (v.includes('FUND') || v.includes('DEPOSIT') || v.includes('CREDIT') || v.includes('TOPUP') || v.includes('TOP_UP')) {
+    return 'WALLET_FUNDING';
+  }
+  return v;
+}
+
+export function parseTransactionHistory(raw: unknown): TransactionRecord[] {
+  let arr: unknown = raw;
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      arr = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(arr)) return [];
+
+  const seenKeys = new Set<string>();
+  const results: TransactionRecord[] = [];
+
+  for (let i = 0; i < arr.length && results.length < 200; i++) {
+    const entry = arr[i];
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const obj = entry as Record<string, unknown>;
+
+    const orderId = readTxString(obj, 'order_id', 'orderId');
+    const reference = readTxString(obj, 'reference', 'ref', 'request_id');
+    const rawId = readTxString(obj, 'id');
+    const baseKey = orderId || reference || rawId || `tx_${i}`;
+    let listKey = baseKey;
+    if (seenKeys.has(listKey)) {
+      listKey = `${baseKey}_${i}`;
+    }
+    seenKeys.add(listKey);
+
+    const rawType = readTxString(obj, 'service_type', 'serviceType', 'type', 'category', 'service');
+    const serviceType = normalizeTxServiceType(rawType);
+    const provider = readTxString(obj, 'provider', 'network', 'service_id', 'serviceId');
+    const recipient = readTxString(obj, 'recipient', 'phone', 'meter_number', 'smartcard', 'target', 'account_number');
+    const amount = readTxNumber(obj, 'amount', 'price', 'value', 'total');
+    const discountOrCashback = readTxNumber(obj, 'discount_or_cashback', 'cashback_amount', 'cashback', 'discount');
+    const rawStatus = readTxString(obj, 'status', 'state');
+    const status = rawStatus ? rawStatus.toUpperCase() : 'SUCCESS';
+    const tokenOrDetails =
+      readTxString(obj, 'token_or_details', 'token', 'pin', 'details', 'message', 'description') || undefined;
+    const customerName = readTxString(obj, 'customer_name', 'customerName') || undefined;
+    const planLabel = readTxString(obj, 'plan_name', 'plan');
+    const title =
+      readTxString(obj, 'title') ||
+      [provider, planLabel || rawType].filter(Boolean).join(' ').trim() ||
+      'Transaction';
+    const createdAt = readTxString(obj, 'created_at', 'createdAt', 'date', 'timestamp');
+
+    const extraFields: TransactionExtraField[] = [];
+    for (const [k, v] of Object.entries(obj)) {
+      if (KNOWN_TX_KEYS.has(k.toLowerCase())) continue;
+      if (v === null || v === undefined) continue;
+      if (typeof v === 'string' && v.trim() && v.trim().toLowerCase() !== 'null') {
+        extraFields.push({ label: formatExtraLabel(k), value: v.trim() });
+      } else if (typeof v === 'number' || typeof v === 'boolean') {
+        extraFields.push({ label: formatExtraLabel(k), value: String(v) });
+      }
+    }
+
+    results.push({
+      id: rawId || listKey,
+      orderId: orderId || undefined,
+      reference,
+      listKey,
+      serviceType,
+      provider,
+      recipient,
+      amount,
+      discountOrCashback,
+      status,
+      tokenOrDetails,
+      customerName,
+      title,
+      createdAt,
+      extraFields: extraFields.length > 0 ? extraFields : undefined,
+    });
+  }
+
+  return results;
+}
+
 
 

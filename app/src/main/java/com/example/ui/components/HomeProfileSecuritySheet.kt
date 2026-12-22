@@ -1,9 +1,6 @@
 package com.example.ui.components
 
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,14 +26,11 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Fingerprint
-import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MarkEmailRead
-import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VerifiedUser
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -45,7 +39,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -67,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.data.local.UserProfileEntity
+import com.example.ui.theme.AvatarEmerald
 import com.example.ui.theme.StatusPending
 import com.example.ui.theme.StatusSuccess
 
@@ -74,9 +68,12 @@ import com.example.ui.theme.StatusSuccess
 @Composable
 fun HomeProfileSecuritySheet(
     profile: UserProfileEntity?,
+    ninVerified: Boolean = false,
+    hasPin: Boolean = false,
     onDismiss: () -> Unit,
     onUpdateAvatarUri: (Uri) -> Unit,
-    onUpdateAvatarUrl: (String) -> Unit,
+    onUpdateAvatarCameraUri: (Uri) -> Unit,
+    onCameraError: (String) -> Unit,
     onRemoveAvatar: () -> Unit,
     onUpdatePreference: (biometric: Boolean?, appLock: Boolean?, notifications: Boolean?) -> Unit,
     onLockAppNow: () -> Unit,
@@ -86,15 +83,13 @@ fun HomeProfileSecuritySheet(
     val hasAvatar = !profile?.avatarUrl.isNullOrBlank()
     val initials = (profile?.fullName?.trim()?.split(" ")?.take(2)
         ?.mapNotNull { it.firstOrNull()?.uppercaseChar() }?.joinToString("") ?: "DD")
-    var showUrlDialog by remember { mutableStateOf(false) }
+    var showAvatarSheet by remember { mutableStateOf(false) }
 
-    val photoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            onUpdateAvatarUri(uri)
-        }
-    }
+    val avatarPicker = rememberAvatarPickerActions(
+        onImageFromGallery = onUpdateAvatarUri,
+        onImageFromCamera = onUpdateAvatarCameraUri,
+        onCameraError = onCameraError
+    )
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -116,11 +111,7 @@ fun HomeProfileSecuritySheet(
                 Box(
                     modifier = Modifier
                         .size(72.dp)
-                        .clickable {
-                            photoPicker.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        }
+                        .clickable { showAvatarSheet = true }
                         .testTag("home_sheet_avatar_picker"),
                     contentAlignment = Alignment.Center
                 ) {
@@ -128,8 +119,8 @@ fun HomeProfileSecuritySheet(
                         modifier = Modifier
                             .fillMaxSize()
                             .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primaryContainer)
-                            .border(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), CircleShape),
+                            .background(avatarInitialsBrush())
+                            .border(2.dp, Color.White, CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         if (hasAvatar) {
@@ -144,7 +135,7 @@ fun HomeProfileSecuritySheet(
                                 text = initials,
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
+                                color = Color.White
                             )
                         }
                     }
@@ -153,14 +144,14 @@ fun HomeProfileSecuritySheet(
                             .size(24.dp)
                             .align(Alignment.BottomEnd)
                             .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary)
+                            .background(AvatarEmerald)
                             .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Filled.CameraAlt,
                             contentDescription = if (hasAvatar) "Change profile photo" else "Add profile photo",
-                            tint = MaterialTheme.colorScheme.onPrimary,
+                            tint = Color.White,
                             modifier = Modifier.size(13.dp)
                         )
                     }
@@ -191,32 +182,19 @@ fun HomeProfileSecuritySheet(
                 }
             }
 
-            // Profile photo action controls (Add / Change / URL / Remove)
+            // Profile photo action opens Update Profile Picture bottom sheet
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Button(
-                    onClick = {
-                        photoPicker.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
-                    },
+                    onClick = { showAvatarSheet = true },
                     modifier = Modifier.weight(1f).testTag("home_sheet_add_photo_btn"),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Icon(Icons.Filled.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(if (hasAvatar) "Change Photo" else "Add Photo")
-                }
-                OutlinedButton(
-                    onClick = { showUrlDialog = true },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.testTag("home_sheet_photo_url_btn")
-                ) {
-                    Icon(Icons.Filled.Link, contentDescription = "Use image URL", modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("URL")
                 }
                 if (hasAvatar) {
                     OutlinedButton(
@@ -258,8 +236,8 @@ fun HomeProfileSecuritySheet(
                     modifier = Modifier.weight(1f),
                     icon = Icons.Filled.Lock,
                     label = "PIN",
-                    value = if (profile?.hasPin == true) "Active" else "Not set",
-                    isGood = profile?.hasPin == true
+                    value = if (hasPin) "Active" else "Not set",
+                    isGood = hasPin
                 )
                 SecurityStatusChip(
                     modifier = Modifier.weight(1f),
@@ -272,8 +250,8 @@ fun HomeProfileSecuritySheet(
                     modifier = Modifier.weight(1f),
                     icon = Icons.Filled.VerifiedUser,
                     label = "NIN",
-                    value = if (profile?.ninVerified == true) "Verified" else "Pending",
-                    isGood = profile?.ninVerified == true
+                    value = if (ninVerified) "Verified" else "Pending",
+                    isGood = ninVerified
                 )
             }
 
@@ -382,55 +360,14 @@ fun HomeProfileSecuritySheet(
         }
     }
 
-    if (showUrlDialog) {
-        var urlInput by remember {
-            mutableStateOf(profile?.avatarUrl?.takeIf { it.startsWith("https://") }.orEmpty())
-        }
-        AlertDialog(
-            onDismissRequest = { showUrlDialog = false },
-            title = { Text(if (hasAvatar) "Update Profile Picture URL" else "Add Profile Picture URL") },
-            text = {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(64.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primaryContainer),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (hasAvatar) {
-                            AsyncImage(
-                                model = profile?.avatarUrl,
-                                contentDescription = "Current profile photo preview",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize().clip(CircleShape)
-                            )
-                        } else {
-                            Icon(Icons.Filled.Person, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(30.dp))
-                        }
-                    }
-                    OutlinedTextField(
-                        value = urlInput,
-                        onValueChange = { urlInput = it },
-                        label = { Text("HTTPS Image URL") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("home_sheet_avatar_url_input")
-                    )
-                }
-            },
-            dismissButton = { TextButton(onClick = { showUrlDialog = false }) { Text("Cancel") } },
-            confirmButton = {
-                Button(
-                    enabled = urlInput.trim().startsWith("https://"),
-                    onClick = {
-                        onUpdateAvatarUrl(urlInput)
-                        showUrlDialog = false
-                    }
-                ) { Text("Save") }
-            }
+    if (showAvatarSheet) {
+        UpdateProfilePictureSheet(
+            hasAvatar = hasAvatar,
+            initials = initials,
+            onDismiss = { showAvatarSheet = false },
+            onPickGallery = avatarPicker.launchGallery,
+            onSnapCamera = avatarPicker.launchCamera,
+            onRemovePhoto = onRemoveAvatar
         )
     }
 }

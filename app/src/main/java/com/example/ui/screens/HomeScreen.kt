@@ -123,8 +123,6 @@ fun HomeDashboardScreen(
     onNavigateSecurity: () -> Unit,
     onOpenReceipt: (TransactionEntity) -> Unit,
     onCreatePermanentAccount: (String?) -> Unit,
-    onUpdateAvatarUri: (Uri) -> Unit,
-    onUpdateAvatarUrl: (String) -> Unit,
     onRemoveAvatar: () -> Unit,
     onUpdatePreference: (biometric: Boolean?, appLock: Boolean?, notifications: Boolean?) -> Unit,
     onLockAppNow: () -> Unit,
@@ -165,8 +163,8 @@ fun HomeDashboardScreen(
                             modifier = Modifier
                                 .size(44.dp)
                                 .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primaryContainer)
-                                .border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), CircleShape),
+                                .background(com.example.ui.components.avatarInitialsBrush())
+                                .border(1.5.dp, Color.White, CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
                             if (!profile?.avatarUrl.isNullOrBlank() && !avatarLoadFailed) {
@@ -183,7 +181,7 @@ fun HomeDashboardScreen(
                                     text = initials,
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = Color.White
                                 )
                             }
                         }
@@ -192,14 +190,14 @@ fun HomeDashboardScreen(
                                 .size(17.dp)
                                 .align(Alignment.BottomEnd)
                                 .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary)
+                                .background(com.example.ui.theme.AvatarEmerald)
                                 .border(1.5.dp, MaterialTheme.colorScheme.background, CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.CameraAlt,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimary,
+                                tint = Color.White,
                                 modifier = Modifier.size(10.dp)
                             )
                         }
@@ -411,14 +409,15 @@ fun HomeDashboardScreen(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                             )
                         }
-                        if (!profile?.permAccountNumber.isNullOrBlank()) {
+                        if (state.hasActivePermanentAccount) {
+                            val activeAcct = state.permAccountNumber.orEmpty()
                             Surface(
                                 color = Color.White.copy(alpha = 0.13f),
                                 shape = RoundedCornerShape(999.dp),
                                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
                                 modifier = Modifier
                                     .clickable {
-                                        copyText(context, "Account Number", profile?.permAccountNumber.orEmpty())
+                                        copyText(context, "Account Number", activeAcct)
                                     }
                                     .testTag("copy_perm_account_btn")
                             ) {
@@ -428,7 +427,7 @@ fun HomeDashboardScreen(
                                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
                                     Text(
-                                        text = profile?.permAccountNumber.orEmpty(),
+                                        text = activeAcct,
                                         fontFamily = JetBrainsMonoFontFamily,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = Color.White,
@@ -582,13 +581,23 @@ fun HomeDashboardScreen(
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
+                        val bankLabel = state.permBankName?.takeIf { it.isNotBlank() } ?: "Permanent Virtual Account"
+                        val statusSuffix = if (state.hasActivePermanentAccount && !state.vaStatus.isNullOrBlank()) {
+                            " • ${state.vaStatus.trim().replaceFirstChar { it.uppercase() }}"
+                        } else {
+                            ""
+                        }
                         Text(
-                            profile?.permBankName ?: "Permanent Virtual Account",
+                            bankLabel + statusSuffix,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = profile?.permAccountNumber?.takeIf { it.isNotBlank() } ?: "Not created yet",
+                            text = when {
+                                state.hasActivePermanentAccount -> state.permAccountNumber.orEmpty()
+                                !state.permanentAccountLoaded -> "Checking account..."
+                                else -> "Not created yet"
+                            },
                             fontFamily = JetBrainsMonoFontFamily,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
@@ -601,9 +610,9 @@ fun HomeDashboardScreen(
                             )
                         }
                     }
-                    if (!profile?.permAccountNumber.isNullOrBlank()) {
+                    if (state.hasActivePermanentAccount) {
                         OutlinedButton(
-                            onClick = { copyText(context, "Account Number", profile?.permAccountNumber.orEmpty()) },
+                            onClick = { copyText(context, "Account Number", state.permAccountNumber.orEmpty()) },
                             shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                         ) {
@@ -611,7 +620,7 @@ fun HomeDashboardScreen(
                             Spacer(Modifier.width(4.dp))
                             Text("Copy", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
                         }
-                    } else {
+                    } else if (state.permanentAccountLoaded) {
                         Button(
                             onClick = { showCreatePermDialog = true },
                             enabled = !state.isCreatingPermanentAccount,
@@ -759,14 +768,18 @@ fun HomeDashboardScreen(
 
     if (state.showFundSheet) {
         FundWalletBottomSheet(
-            permBank = profile?.permBankName ?: "Permanent Virtual Account",
-            permAcct = profile?.permAccountNumber?.takeIf { it.isNotBlank() } ?: "Not created yet",
-            hasPermAcct = !profile?.permAccountNumber.isNullOrBlank(),
+            permBank = state.permBankName ?: "Permanent Virtual Account",
+            permAcct = when {
+                state.hasActivePermanentAccount -> state.permAccountNumber.orEmpty()
+                !state.permanentAccountLoaded -> "Checking account..."
+                else -> "Not created yet"
+            },
+            hasPermAcct = state.hasActivePermanentAccount,
             isCreatingPerm = state.isCreatingPermanentAccount,
             onDismiss = onDismissFundSheet,
             onCopyAcct = {
-                if (!profile?.permAccountNumber.isNullOrBlank()) {
-                    copyText(context, "Account Number", profile?.permAccountNumber.orEmpty())
+                if (state.hasActivePermanentAccount) {
+                    copyText(context, "Account Number", state.permAccountNumber.orEmpty())
                 }
             },
             onCreatePerm = {
@@ -782,8 +795,8 @@ fun HomeDashboardScreen(
     }
 
     if (showCreatePermDialog) {
-        LaunchedEffect(profile?.permAccountNumber) {
-            if (!profile?.permAccountNumber.isNullOrBlank()) {
+        LaunchedEffect(state.hasActivePermanentAccount) {
+            if (state.hasActivePermanentAccount) {
                 showCreatePermDialog = false
             }
         }
@@ -956,14 +969,19 @@ private fun GroupedTransactionItem(
         ProviderBadge(code = tx.provider, size = 40.dp)
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(tx.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(
-                "${tx.recipient} • ${tx.createdAt.ifBlank { tx.reference }}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Text(tx.title.ifBlank { "Transaction" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val subtitle = listOf(tx.recipient, tx.createdAt.ifBlank { tx.orderId.ifBlank { tx.reference } })
+                .filter { it.isNotBlank() }
+                .joinToString(" • ")
+            if (subtitle.isNotBlank()) {
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
         Spacer(Modifier.width(8.dp))
         Column(horizontalAlignment = Alignment.End) {
@@ -1016,14 +1034,19 @@ fun TransactionRowCard(
             ProviderBadge(code = tx.provider, size = 42.dp)
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(tx.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                    "${tx.recipient} • ${tx.createdAt.ifBlank { tx.reference }}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Text(tx.title.ifBlank { "Transaction" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val subtitle = listOf(tx.recipient, tx.createdAt.ifBlank { tx.orderId.ifBlank { tx.reference } })
+                    .filter { it.isNotBlank() }
+                    .joinToString(" • ")
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
             Spacer(Modifier.width(8.dp))
             Column(horizontalAlignment = Alignment.End) {

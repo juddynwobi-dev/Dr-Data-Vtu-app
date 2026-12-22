@@ -26,16 +26,16 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.OpenInNew
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,7 +44,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -101,9 +103,10 @@ fun DynamicAccountScreen(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
-                    if (!profile?.permAccountNumber.isNullOrBlank()) {
+                    if (state.hasActivePermanentAccount) {
+                        val activeAcct = state.permAccountNumber.orEmpty()
                         Text(
-                            profile?.permBankName.orEmpty(),
+                            state.permBankName?.takeIf { it.isNotBlank() } ?: "Dedicated Virtual Account",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -113,12 +116,12 @@ fun DynamicAccountScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                profile?.permAccountNumber.orEmpty(),
+                                activeAcct,
                                 style = MaterialTheme.typography.headlineMedium,
                                 fontWeight = FontWeight.Bold
                             )
                             OutlinedButton(
-                                onClick = { copyText(context, "Permanent Account", profile?.permAccountNumber.orEmpty()) },
+                                onClick = { copyText(context, "Permanent Account", activeAcct) },
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.testTag("copy_perm_acct_dynamic_btn")
                             ) {
@@ -127,9 +130,30 @@ fun DynamicAccountScreen(
                                 Text("Copy")
                             }
                         }
-                        if (!profile?.permAccountName.isNullOrBlank()) {
+                        if (!state.permAccountName.isNullOrBlank()) {
                             Text(
-                                profile?.permAccountName.orEmpty(),
+                                state.permAccountName.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (!state.vaStatus.isNullOrBlank()) {
+                            val statusLabel = state.vaStatus.trim().replaceFirstChar { it.uppercase() }
+                            Text(
+                                "Status: $statusLabel",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    } else if (!state.permanentAccountLoaded) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text(
+                                "Checking account status...",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -360,16 +384,17 @@ fun DynamicAccountScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HistoryScreen(
     state: DrDataUiState,
     onSelectFilter: (TxFilter) -> Unit,
     onOpenReceipt: (TransactionEntity) -> Unit,
-    onDeleteTx: (String) -> Unit,
-    onClearAll: () -> Unit
+    onRefreshHistory: () -> Unit
 ) {
-    var pendingDeleteId by remember { mutableStateOf<String?>(null) }
-    var confirmClearAll by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        onRefreshHistory()
+    }
 
     Column(
         modifier = Modifier
@@ -386,13 +411,12 @@ fun HistoryScreen(
                 Text("Transactions", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                 Text("${state.filteredTransactions.size} records", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            if (state.transactions.isNotEmpty()) {
-                IconButton(
-                    onClick = { confirmClearAll = true },
-                    modifier = Modifier.testTag("history_clear_all_btn")
-                ) {
-                    Icon(Icons.Filled.DeleteSweep, contentDescription = "Clear all transactions")
-                }
+            IconButton(
+                onClick = onRefreshHistory,
+                enabled = !state.isLoadingHistory,
+                modifier = Modifier.testTag("history_refresh_btn")
+            ) {
+                Icon(Icons.Filled.Refresh, contentDescription = "Refresh transactions")
             }
         }
 
@@ -446,80 +470,137 @@ fun HistoryScreen(
             }
         }
 
-        Spacer(Modifier.height(12.dp))
-        if (state.filteredTransactions.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(
-                    "No transactions match \"${state.selectedTxFilter.label}\".",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center
-                )
-            }
-        } else {
-            LazyColumn(
-                contentPadding = PaddingValues(bottom = 104.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+        if (!state.historyError.isNullOrBlank() && state.transactions.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
             ) {
-                items(state.filteredTransactions, key = { it.id }) { tx ->
-                    TransactionRowCard(
-                        tx = tx,
-                        onClick = { onOpenReceipt(tx) },
-                        trailing = {
-                            IconButton(
-                                onClick = { pendingDeleteId = tx.id },
-                                modifier = Modifier.testTag("delete_tx_${tx.id}")
-                            ) {
-                                Icon(
-                                    Icons.Filled.Delete,
-                                    contentDescription = "Delete transaction",
-                                    tint = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = state.historyError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.weight(1f)
                     )
+                    TextButton(
+                        onClick = onRefreshHistory,
+                        modifier = Modifier.testTag("history_inline_retry_btn")
+                    ) {
+                        Text("Retry")
+                    }
                 }
             }
         }
-    }
 
-    pendingDeleteId?.let { id ->
-        AlertDialog(
-            onDismissRequest = { pendingDeleteId = null },
-            title = { Text("Delete Transaction?") },
-            text = { Text("Remove this receipt from your device history?") },
-            dismissButton = { TextButton(onClick = { pendingDeleteId = null }) { Text("Cancel") } },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onDeleteTx(id)
-                        pendingDeleteId = null
+        Spacer(Modifier.height(12.dp))
+        PullToRefreshBox(
+            isRefreshing = state.isLoadingHistory,
+            onRefresh = onRefreshHistory,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            when {
+                state.isLoadingHistory && state.transactions.isEmpty() -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(32.dp))
+                            Text(
+                                "Loading transactions...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
-                ) {
-                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+                !state.historyError.isNullOrBlank() && state.transactions.isEmpty() -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(24.dp)
+                        ) {
+                            Text(
+                                state.historyError,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error,
+                                textAlign = TextAlign.Center
+                            )
+                            Button(
+                                onClick = onRefreshHistory,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.testTag("history_retry_btn")
+                            ) {
+                                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Retry")
+                            }
+                        }
+                    }
+                }
+                state.transactions.isEmpty() -> {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 104.dp)
+                    ) {
+                        item {
+                            Box(
+                                modifier = Modifier.fillParentMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    "No transactions yet",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+                }
+                state.filteredTransactions.isEmpty() -> {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 104.dp)
+                    ) {
+                        item {
+                            Box(
+                                modifier = Modifier.fillParentMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    "No transactions match \"${state.selectedTxFilter.label}\".",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+                }
+                else -> {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 104.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(state.filteredTransactions, key = { it.listKey }) { tx ->
+                            TransactionRowCard(
+                                tx = tx,
+                                onClick = { onOpenReceipt(tx) }
+                            )
+                        }
+                    }
                 }
             }
-        )
-    }
-
-    if (confirmClearAll) {
-        AlertDialog(
-            onDismissRequest = { confirmClearAll = false },
-            title = { Text("Clear All History?") },
-            text = { Text("This deletes all local transaction records for this account.") },
-            dismissButton = { TextButton(onClick = { confirmClearAll = false }) { Text("Cancel") } },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onClearAll()
-                        confirmClearAll = false
-                    }
-                ) {
-                    Text("Clear All", color = MaterialTheme.colorScheme.error)
-                }
-            }
-        )
+        }
     }
 }
 

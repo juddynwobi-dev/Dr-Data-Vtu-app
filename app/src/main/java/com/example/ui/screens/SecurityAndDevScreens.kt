@@ -1,9 +1,6 @@
 package com.example.ui.screens
 
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -97,9 +94,13 @@ import com.example.core.SupportInfo
 import com.example.ui.components.ChangePinDialog
 import com.example.ui.components.CustomerSupportCard
 import com.example.ui.components.NetworkCircleLogo
+import com.example.ui.components.UpdateProfilePictureSheet
+import com.example.ui.components.avatarInitialsBrush
 import com.example.ui.components.copyText
+import com.example.ui.components.rememberAvatarPickerActions
 import com.example.ui.state.DrDataUiState
 import com.example.ui.state.ForumTopic
+import com.example.ui.theme.AvatarEmerald
 import com.example.ui.theme.StatusSuccess
 
 @Composable
@@ -111,7 +112,8 @@ fun SecurityProfileScreen(
     onToggleDarkMode: (Boolean?) -> Unit,
     onLockAppNow: () -> Unit,
     onUpdateAvatarUri: (Uri) -> Unit,
-    onUpdateAvatarUrl: (String) -> Unit,
+    onUpdateAvatarCameraUri: (Uri) -> Unit,
+    onCameraError: (String) -> Unit,
     onRemoveAvatar: () -> Unit,
     onVerifyNin: (String) -> Unit,
     onChangePin: (String, String, String, () -> Unit) -> Unit,
@@ -126,7 +128,7 @@ fun SecurityProfileScreen(
 ) {
     val context = LocalContext.current
     val profile = state.profile
-    val emerald = Color(0xFF10B981)
+    val emerald = AvatarEmerald
     var showAvatarModal by remember { mutableStateOf(false) }
     var showChangePin by remember { mutableStateOf(false) }
     var showChangePassword by remember { mutableStateOf(false) }
@@ -141,19 +143,18 @@ fun SecurityProfileScreen(
         ?.mapNotNull { it.firstOrNull()?.uppercaseChar() }?.joinToString("")?.ifBlank { "DD" } ?: "DD")
     val phoneText = profile?.phone.orEmpty().trim()
     val detectedNet = remember(phoneText) { PhoneUtils.detectNetworkFromPhone(phoneText) }
-    val hasPermAccount = !profile?.permAccountNumber.isNullOrBlank() && profile?.permAccountNumber != "—"
-    val permAcctNum = profile?.permAccountNumber.orEmpty()
-    val permBankName = profile?.permBankName?.takeIf { it.isNotBlank() } ?: "Dedicated Virtual Account"
-    val permAcctName = profile?.permAccountName.orEmpty()
+    val hasPermAccount = state.hasActivePermanentAccount
+    val permAcctNum = state.permAccountNumber.orEmpty()
+    val permBankName = state.permBankName?.takeIf { it.isNotBlank() } ?: "Dedicated Virtual Account"
+    val permAcctName = state.permAccountName.orEmpty()
+    val permStatusLabel = state.vaStatus?.trim()?.takeIf { it.isNotBlank() }
+        ?.replaceFirstChar { it.uppercase() } ?: "Active"
 
-    val photoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            onUpdateAvatarUri(uri)
-            showAvatarModal = false
-        }
-    }
+    val avatarPicker = rememberAvatarPickerActions(
+        onImageFromGallery = onUpdateAvatarUri,
+        onImageFromCamera = onUpdateAvatarCameraUri,
+        onCameraError = onCameraError
+    )
 
     Column(
         modifier = Modifier
@@ -211,9 +212,9 @@ fun SecurityProfileScreen(
                             modifier = Modifier
                                 .size(104.dp)
                                 .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primaryContainer)
+                                .background(avatarInitialsBrush())
                                 .border(2.5.dp, Color.White, CircleShape)
-                                .clickable { showAvatarModal = true }
+                                .clickable(enabled = !state.isLoading) { showAvatarModal = true }
                                 .testTag("avatar_edit_trigger"),
                             contentAlignment = Alignment.Center
                         ) {
@@ -231,7 +232,7 @@ fun SecurityProfileScreen(
                                     text = initials,
                                     style = MaterialTheme.typography.headlineLarge,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = Color.White
                                 )
                             }
                         }
@@ -243,11 +244,7 @@ fun SecurityProfileScreen(
                                 .minimumInteractiveComponentSize()
                                 .size(48.dp)
                                 .clip(CircleShape)
-                                .clickable(enabled = !state.isLoading) {
-                                    photoPicker.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                    )
-                                }
+                                .clickable(enabled = !state.isLoading) { showAvatarModal = true }
                                 .testTag("avatar_camera_badge_btn"),
                             contentAlignment = Alignment.Center
                         ) {
@@ -397,6 +394,12 @@ fun SecurityProfileScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            Text(
+                                text = "Status: $permStatusLabel",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.Medium
+                            )
                         }
                     }
                 }
@@ -455,12 +458,31 @@ fun SecurityProfileScreen(
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
-                                        text = "Dedicated Virtual Account • Active",
+                                        text = "Dedicated Virtual Account • $permStatusLabel",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = emerald,
                                         fontWeight = FontWeight.Medium
                                     )
                                 }
+                            }
+                        } else if (!state.permanentAccountLoaded) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 18.dp, vertical = 18.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = emerald
+                                )
+                                Text(
+                                    text = "Checking account status...",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         } else {
                             Column(
@@ -619,91 +641,14 @@ fun SecurityProfileScreen(
     }
 
     if (showAvatarModal) {
-        val hasAvatar = !profile?.avatarUrl.isNullOrBlank()
-        var urlInput by remember {
-            mutableStateOf(
-                profile?.avatarUrl?.takeIf { it.startsWith("https://") }.orEmpty()
-            )
-        }
-        AlertDialog(
-            onDismissRequest = { showAvatarModal = false },
-            title = { Text(if (hasAvatar) "Update Profile Picture" else "Add Profile Picture") },
-            text = {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(84.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primaryContainer),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (hasAvatar && !avatarLoadFailed) {
-                            AsyncImage(
-                                model = profile?.avatarUrl,
-                                contentDescription = "Current profile photo preview",
-                                contentScale = ContentScale.Crop,
-                                onError = { avatarLoadFailed = true },
-                                onSuccess = { avatarLoadFailed = false },
-                                modifier = Modifier.fillMaxSize().clip(CircleShape)
-                            )
-                        } else {
-                            Text(
-                                text = initials,
-                                style = MaterialTheme.typography.headlineMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                    Button(
-                        enabled = !state.isLoading,
-                        onClick = {
-                            photoPicker.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        },
-                        modifier = Modifier.fillMaxWidth().testTag("pick_avatar_photo_btn")
-                    ) {
-                        Icon(Icons.Filled.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (hasAvatar) "Change Photo from Gallery" else "Choose Photo from Gallery")
-                    }
-                    Text(
-                        text = "JPG, PNG, or WEBP • Max 2 MB",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
-                    OutlinedTextField(
-                        value = urlInput,
-                        onValueChange = { urlInput = it },
-                        label = { Text("Or HTTPS Image URL") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("avatar_url_input")
-                    )
-                    if (hasAvatar) {
-                        TextButton(
-                            enabled = !state.isLoading,
-                            onClick = { onRemoveAvatar(); showAvatarModal = false },
-                            modifier = Modifier.testTag("dialog_remove_avatar_btn")
-                        ) {
-                            Icon(Icons.Filled.DeleteForever, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Remove Picture", color = MaterialTheme.colorScheme.error)
-                        }
-                    }
-                }
-            },
-            dismissButton = { TextButton(onClick = { showAvatarModal = false }) { Text("Cancel") } },
-            confirmButton = {
-                Button(
-                    enabled = !state.isLoading && urlInput.trim().startsWith("https://"),
-                    onClick = { onUpdateAvatarUrl(urlInput); showAvatarModal = false }
-                ) { Text("Save URL") }
-            }
+        UpdateProfilePictureSheet(
+            hasAvatar = hasAvatar,
+            initials = initials,
+            isBusy = state.isLoading,
+            onDismiss = { showAvatarModal = false },
+            onPickGallery = avatarPicker.launchGallery,
+            onSnapCamera = avatarPicker.launchCamera,
+            onRemovePhoto = onRemoveAvatar
         )
     }
 

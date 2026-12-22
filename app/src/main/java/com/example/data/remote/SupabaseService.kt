@@ -1,6 +1,7 @@
 package com.example.data.remote
 
 import android.util.Log
+import com.example.data.local.TransactionEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -10,11 +11,14 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -82,8 +86,14 @@ data class RemoteUserRow(
     val phone: String? = null,
     @SerialName("wallet_balance") val walletBalance: Double = 0.0,
     @SerialName("cashback_balance") val cashbackBalance: Double = 0.0,
+    @SerialName("transaction_pin") val transactionPin: String? = null,
     @SerialName("permanent_account_number") val permanentAccountNumber: String? = null,
-    @SerialName("va_started_at") val vaStartedAt: String? = null
+    @SerialName("permanent_account_bank") val permanentAccountBank: String? = null,
+    @SerialName("permanent_account_name") val permanentAccountName: String? = null,
+    @SerialName("va_status") val vaStatus: String? = null,
+    @SerialName("nin_verified") val ninVerified: Boolean = false,
+    @SerialName("va_started_at") val vaStartedAt: String? = null,
+    @kotlinx.serialization.Transient val transactionHistory: List<TransactionEntity> = emptyList()
 )
 
 @Serializable
@@ -621,11 +631,12 @@ object SupabaseService {
 
     suspend fun fetchMyUserRow(userId: String): Result<RemoteUserRow?> = runCatching {
         // Read-only SELECT of the authenticated user's own row in public.users.
+        // Use select=* so optional columns (e.g. bank/account name) never cause PostgREST 400 errors.
         val resp = gw(
             path = "/rest/v1/users",
             method = "GET",
             query = mapOf(
-                "select" to "id,email,full_name,phone,wallet_balance,cashback_balance,permanent_account_number,va_started_at",
+                "select" to "*",
                 "id" to "eq.$userId"
             )
         )
@@ -633,7 +644,191 @@ object SupabaseService {
             logIfRlsError("users SELECT (own row)", resp.code, resp.body)
             throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Failed to load account details."))
         }
-        json.decodeFromString<List<RemoteUserRow>>(resp.body).firstOrNull()
+        val arr = json.parseToJsonElement(resp.body).jsonArray
+        val obj = arr.firstOrNull()?.jsonObject ?: return@runCatching null
+        fun str(vararg keys: String): String? = keys.firstNotNullOfOrNull { k ->
+            val el = obj[k]
+            if (el == null || el is JsonNull) null
+            else el.jsonPrimitive.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        }
+        fun dbl(vararg keys: String): Double = keys.firstNotNullOfOrNull { k ->
+            val el = obj[k]
+            if (el == null || el is JsonNull) null
+            else el.jsonPrimitive.doubleOrNull ?: el.jsonPrimitive.contentOrNull?.toDoubleOrNull()
+        } ?: 0.0
+        fun bool(vararg keys: String): Boolean = keys.firstNotNullOfOrNull { k ->
+            val el = obj[k]
+            if (el == null || el is JsonNull) null
+            else el.jsonPrimitive.booleanOrNull
+                ?: el.jsonPrimitive.contentOrNull?.trim()?.equals("true", ignoreCase = true)
+        } ?: false
+        val historyList = parseTransactionHistoryArray(obj["transaction_history"], userId)
+        RemoteUserRow(
+            id = str("id").orEmpty(),
+            email = str("email").orEmpty(),
+            fullName = str("full_name", "fullname", "name"),
+            phone = str("phone"),
+            walletBalance = dbl("wallet_balance", "balance"),
+            cashbackBalance = dbl("cashback_balance", "cashback"),
+            transactionPin = str("transaction_pin"),
+            permanentAccountNumber = str("permanent_account_number"),
+            permanentAccountBank = str("permanent_account_bank", "permanent_bank_name", "va_bank_name", "bank_name"),
+            permanentAccountName = str("permanent_account_name", "va_account_name", "account_name"),
+            vaStatus = str("va_status"),
+            ninVerified = bool("nin_verified"),
+            vaStartedAt = str("va_started_at"),
+            transactionHistory = historyList
+        )
+    }
+
+    suspend fun fetchMyTransactionHistory(userId: String): Result<List<TransactionEntity>> = runCatching {
+        val resp = gw(
+            path = "/rest/v1/users",
+            method = "GET",
+            query = mapOf(
+                "select" to "transaction_history",
+                "id" to "eq.$userId"
+            )
+        )
+        if (!resp.isSuccessful) {
+            logIfRlsError("users.transaction_history SELECT", resp.code, resp.body)
+            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Could not load transaction history."))
+        }
+        val arr = json.parseToJsonElement(resp.body).jsonArray
+        val obj = arr.firstOrNull()?.jsonObject ?: return@runCatching emptyList()
+        parseTransactionHistoryArray(obj["transaction_history"], userId)
+    }
+
+    suspend fun saveTransactionPinHash(userId: String, hashedPin: String): Result<String> = runCatching {
+        val resp = gw(
+            path = "/rest/v1/users",
+            method = "PATCH",
+            query = mapOf("id" to "eq.$userId"),
+            body = buildJsonObject { put("transaction_pin", hashedPin) },
+            prefer = "return=representation"
+        )
+        if (!resp.isSuccessful) {
+            logIfRlsError("users.transaction_pin UPDATE", resp.code, resp.body)
+            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Could not save transaction PIN."))
+        }
+        val updatedRows = runCatching { json.parseToJsonElement(resp.body).jsonArray }.getOrNull()
+        val persisted = updatedRows?.firstOrNull()?.jsonObject?.get("transaction_pin")
+            ?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull?.trim()
+        if (persisted.isNullOrBlank()) {
+            throw GatewayException(resp.code, "Could not verify saved transaction PIN on your account.")
+        }
+        persisted
+    }
+
+    /**
+     * Parses public.users.transaction_history (jsonb array, newest first, max 200 entries)
+     * defensively so missing or varied fields from Gsubz-VTU-Services never crash the app.
+     */
+    private fun parseTransactionHistoryArray(rawEl: JsonElement?, userId: String): List<TransactionEntity> {
+        val arr = when (rawEl) {
+            is JsonArray -> rawEl
+            is JsonPrimitive -> {
+                val txt = rawEl.contentOrNull?.trim()
+                if (txt.isNullOrBlank() || !txt.startsWith("[")) return emptyList()
+                runCatching { json.parseToJsonElement(txt).jsonArray }.getOrNull() ?: return emptyList()
+            }
+            else -> return emptyList()
+        }
+        return arr.take(200).mapIndexedNotNull { idx, item ->
+            val obj = item as? JsonObject ?: return@mapIndexedNotNull null
+            fun s(vararg keys: String): String? = keys.firstNotNullOfOrNull { k ->
+                val el = obj[k]
+                when (el) {
+                    null, is JsonNull -> null
+                    is JsonPrimitive -> el.contentOrNull?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", true) }
+                    is JsonArray -> el.joinToString(", ") { e ->
+                        (e as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                    }.takeIf { it.isNotBlank() }
+                    else -> el.toString().takeIf { it.isNotBlank() }
+                }
+            }
+            fun d(vararg keys: String): Double = keys.firstNotNullOfOrNull { k ->
+                val el = obj[k] as? JsonPrimitive ?: return@firstNotNullOfOrNull null
+                el.doubleOrNull ?: el.contentOrNull?.replace(",", "")?.toDoubleOrNull()
+            } ?: 0.0
+
+            val orderId = s("order_id", "orderId", "transaction_id").orEmpty()
+            val reference = s("reference", "ref", "request_id", "requestId").orEmpty()
+            val stableKey = orderId.ifBlank { reference }.ifBlank { "entry_$idx" }
+
+            val rawService = s("service_type", "serviceType", "type", "category", "service").orEmpty()
+            val normalizedService = when {
+                rawService.contains("airtime", true) -> "AIRTIME"
+                rawService.contains("data", true) -> "DATA"
+                rawService.contains("electr", true) || rawService.contains("power", true) -> "ELECTRICITY"
+                rawService.contains("cable", true) || rawService.contains("tv", true) -> "CABLE_TV"
+                rawService.contains("edu", true) || rawService.contains("exam", true) || rawService.contains("pin", true) -> "EDUCATION"
+                rawService.contains("fund", true) || rawService.contains("deposit", true) || rawService.contains("credit", true) || rawService.contains("topup", true) -> "WALLET_FUNDING"
+                rawService.isNotBlank() -> rawService.uppercase()
+                else -> "VTU"
+            }
+
+            val provider = s("provider", "network", "service_id", "serviceId", "biller", "disco").orEmpty()
+            val recipient = s("recipient", "phone", "phone_number", "phoneNumber", "meter", "meter_number", "smartcard", "iuc", "customer_id", "destination").orEmpty()
+            val amount = d("amount", "price", "amount_paid", "total")
+            val cashback = d("discount_or_cashback", "cashback", "discount", "commission")
+            val rawStatus = s("status", "state", "result").orEmpty().uppercase()
+            val status = when {
+                rawStatus.contains("SUCC") || rawStatus.contains("COMPLET") || rawStatus == "OK" || rawStatus == "PAID" || rawStatus == "DELIVERED" -> "SUCCESS"
+                rawStatus.contains("PEND") || rawStatus.contains("PROC") -> "PENDING"
+                rawStatus.contains("FAIL") || rawStatus.contains("ERR") || rawStatus.contains("CANCEL") || rawStatus.contains("REJ") -> "FAILED"
+                rawStatus.isNotBlank() -> rawStatus
+                else -> "SUCCESS"
+            }
+            val tokenOrDetails = s("token_or_details", "token", "pin", "pins", "details", "description", "message", "plan_name", "plan")
+            val customerName = s("customer_name", "customerName", "name")
+            val title = s("title", "label", "summary", "plan_name", "service_name")
+                ?: listOfNotNull(provider.takeIf { it.isNotBlank() }, rawService.takeIf { it.isNotBlank() }).joinToString(" ").ifBlank { "Transaction" }
+            val createdAt = s("created_at", "createdAt", "date", "timestamp", "time").orEmpty()
+
+            val knownKeys = setOf(
+                "order_id", "orderId", "transaction_id", "reference", "ref", "request_id", "requestId",
+                "service_type", "serviceType", "type", "category", "service",
+                "provider", "network", "service_id", "serviceId", "biller", "disco",
+                "recipient", "phone", "phone_number", "phoneNumber", "meter", "meter_number", "smartcard", "iuc", "customer_id", "destination",
+                "amount", "price", "amount_paid", "total",
+                "discount_or_cashback", "cashback", "discount", "commission",
+                "status", "state", "result",
+                "token_or_details", "token", "pin", "pins", "details", "description", "message",
+                "customer_name", "customerName", "name",
+                "title", "label", "summary", "service_name",
+                "created_at", "createdAt", "date", "timestamp", "time"
+            )
+            val extraFields = obj.entries
+                .filter { (k, v) -> k !in knownKeys && v !is JsonNull }
+                .mapNotNull { (k, v) ->
+                    val valueStr = when (v) {
+                        is JsonPrimitive -> v.contentOrNull?.trim()
+                        else -> v.toString()
+                    }
+                    if (valueStr.isNullOrBlank() || valueStr.equals("null", true)) null
+                    else k.replace('_', ' ').replaceFirstChar { it.uppercase() } to valueStr
+                }
+
+            TransactionEntity(
+                id = stableKey,
+                userId = userId,
+                orderId = orderId,
+                reference = reference.ifBlank { orderId },
+                serviceType = normalizedService,
+                provider = provider,
+                recipient = recipient,
+                amount = amount,
+                discountOrCashback = cashback,
+                status = status,
+                timestamp = idx.toLong(),
+                tokenOrDetails = tokenOrDetails,
+                customerName = customerName,
+                title = title,
+                createdAt = createdAt,
+                extraFields = extraFields
+            )
+        }
     }
 
     suspend fun fetchMyProfile(userId: String): Result<RemoteProfile?> = runCatching {

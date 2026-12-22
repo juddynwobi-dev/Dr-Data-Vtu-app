@@ -21,12 +21,8 @@ data class UserProfileEntity(
     val avatarUrl: String? = null,
     val nin: String? = null,
     val ninHash: String? = null,
-    val ninVerified: Boolean = false,
     val walletBalance: Double = 0.0,
     val cashbackBalance: Double = 0.0,
-    val permBankName: String? = null,
-    val permAccountNumber: String? = null,
-    val permAccountName: String? = null,
     val dynamicBankName: String? = null,
     val dynamicAccountNumber: String? = null,
     val dynamicAccountName: String? = null,
@@ -34,27 +30,34 @@ data class UserProfileEntity(
     val biometricEnabled: Boolean = false,
     val appLockEnabled: Boolean = false,
     val notificationsEnabled: Boolean = true,
-    val hasPin: Boolean = false,
     val updatedAt: Long = System.currentTimeMillis()
 )
 
-@Entity(tableName = "transactions")
+/**
+ * In-memory read-only representation of an entry inside public.users.transaction_history.
+ * Never persisted to local Room storage.
+ */
 data class TransactionEntity(
-    @PrimaryKey val id: String,
-    val userId: String,
-    val reference: String,
-    val serviceType: String, // AIRTIME, DATA, ELECTRICITY, CABLE_TV, EDUCATION, WALLET_FUNDING
-    val provider: String,
-    val recipient: String,
-    val amount: Double,
+    val id: String,
+    val userId: String = "",
+    val orderId: String = "",
+    val reference: String = "",
+    val serviceType: String = "", // AIRTIME, DATA, ELECTRICITY, CABLE_TV, EDUCATION, WALLET_FUNDING
+    val provider: String = "",
+    val recipient: String = "",
+    val amount: Double = 0.0,
     val discountOrCashback: Double = 0.0,
-    val status: String, // SUCCESS, PENDING, FAILED
-    val timestamp: Long = System.currentTimeMillis(),
+    val status: String = "SUCCESS", // SUCCESS, PENDING, FAILED
+    val timestamp: Long = 0L,
     val tokenOrDetails: String? = null,
     val customerName: String? = null,
-    val title: String,
-    val createdAt: String = ""
-)
+    val title: String = "Transaction",
+    val createdAt: String = "",
+    val extraFields: List<Pair<String, String>> = emptyList()
+) {
+    val listKey: String
+        get() = orderId.ifBlank { reference }.ifBlank { id }
+}
 
 @Entity(tableName = "beneficiaries")
 data class BeneficiaryEntity(
@@ -83,27 +86,6 @@ interface UserProfileDao {
 }
 
 @Dao
-interface TransactionDao {
-    @Query("SELECT * FROM transactions WHERE userId = :userId ORDER BY timestamp DESC")
-    fun observeTransactions(userId: String): Flow<List<TransactionEntity>>
-
-    @Query("SELECT * FROM transactions WHERE userId = :userId AND serviceType = :type ORDER BY timestamp DESC")
-    fun observeByType(userId: String, type: String): Flow<List<TransactionEntity>>
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertAll(items: List<TransactionEntity>)
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsert(item: TransactionEntity)
-
-    @Query("DELETE FROM transactions WHERE id = :id")
-    suspend fun deleteById(id: String)
-
-    @Query("DELETE FROM transactions WHERE userId = :userId")
-    suspend fun clearAllForUser(userId: String)
-}
-
-@Dao
 interface BeneficiaryDao {
     @Query("SELECT * FROM beneficiaries WHERE userId = :userId AND category = :category ORDER BY lastUsedAt DESC LIMIT 12")
     fun observeByCategory(userId: String, category: String): Flow<List<BeneficiaryEntity>>
@@ -118,15 +100,13 @@ interface BeneficiaryDao {
 @Database(
     entities = [
         UserProfileEntity::class,
-        TransactionEntity::class,
         BeneficiaryEntity::class
     ],
-    version = 4,
+    version = 6,
     exportSchema = false
 )
 abstract class DrDataDatabase : RoomDatabase() {
     abstract fun userProfileDao(): UserProfileDao
-    abstract fun transactionDao(): TransactionDao
     abstract fun beneficiaryDao(): BeneficiaryDao
 
     companion object {

@@ -72,32 +72,6 @@ class SecureStorage(context: Context) {
             .apply()
     }
 
-    fun savePinHash(userId: String, pin: String) {
-        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
-        val saltB64 = Base64.encodeToString(salt, Base64.NO_WRAP)
-        val hash = sha256Hex("$saltB64:$pin")
-        prefs.edit()
-            .putString("pin_salt_$userId", saltB64)
-            .putString("pin_hash_$userId", hash)
-            .apply()
-    }
-
-    fun hasPin(userId: String): Boolean =
-        !prefs.getString("pin_hash_$userId", null).isNullOrBlank()
-
-    fun verifyPin(userId: String, pin: String): Boolean {
-        val salt = prefs.getString("pin_salt_$userId", null) ?: return false
-        val expected = prefs.getString("pin_hash_$userId", null) ?: return false
-        return constantTimeEquals(sha256Hex("$salt:$pin"), expected)
-    }
-
-    fun clearPin(userId: String) {
-        prefs.edit()
-            .remove("pin_salt_$userId")
-            .remove("pin_hash_$userId")
-            .apply()
-    }
-
     fun setDarkModeOverride(enabled: Boolean?) {
         val editor = prefs.edit()
         if (enabled == null) editor.remove("dark_mode") else editor.putBoolean("dark_mode", enabled)
@@ -114,12 +88,50 @@ class SecureStorage(context: Context) {
                 .joinToString("") { "%02x".format(it) }
         }
 
-        private fun constantTimeEquals(a: String, b: String): Boolean {
+        internal fun constantTimeEquals(a: String, b: String): Boolean {
             if (a.length != b.length) return false
             var diff = 0
             for (i in a.indices) diff = diff or (a[i].code xor b[i].code)
             return diff == 0
         }
+    }
+}
+
+/**
+ * Cross-platform salted PIN hasher stored strictly in public.users.transaction_pin.
+ * Format: sha256$<32-hex-salt>$<64-hex-sha256(salt:pin)>
+ * Never stores or compares plain PIN digits.
+ */
+object PinHasher {
+    private const val SCHEME = "sha256"
+
+    fun hashPin(pin: String): String {
+        val saltBytes = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        val saltHex = saltBytes.joinToString("") { "%02x".format(it) }
+        val digestHex = SecureStorage.sha256Hex("$saltHex:$pin")
+        return "$SCHEME\$$saltHex\$$digestHex"
+    }
+
+    fun verifyPin(pin: String, storedHash: String?): Boolean {
+        if (pin.length != 4 || !pin.all { it.isDigit() }) return false
+        val trimmed = storedHash?.trim().orEmpty()
+        if (trimmed.isEmpty()) return false
+
+        if (trimmed.startsWith("$SCHEME$")) {
+            val parts = trimmed.split("$")
+            if (parts.size != 3 || parts[1].isBlank() || parts[2].isBlank()) return false
+            val actual = SecureStorage.sha256Hex("${parts[1]}:$pin").lowercase()
+            return SecureStorage.constantTimeEquals(actual, parts[2].lowercase())
+        }
+        // Support legacy "<salt>:<64-hex-sha256>" format if already present in DB
+        val colonIdx = trimmed.indexOf(':')
+        if (colonIdx > 0 && trimmed.length - colonIdx - 1 == 64) {
+            val salt = trimmed.substring(0, colonIdx)
+            val expected = trimmed.substring(colonIdx + 1).lowercase()
+            val actual = SecureStorage.sha256Hex("$salt:$pin").lowercase()
+            return SecureStorage.constantTimeEquals(actual, expected)
+        }
+        return false
     }
 }
 

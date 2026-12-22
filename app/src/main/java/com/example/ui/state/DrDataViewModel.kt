@@ -3,7 +3,10 @@ package com.example.ui.state
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
+import java.io.File
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.CablePlan
@@ -12,6 +15,7 @@ import com.example.core.ExamProduct
 import com.example.core.NetworkUtils
 import com.example.core.NotificationHelper
 import com.example.core.PhoneUtils
+import com.example.core.PinHasher
 import com.example.core.ProviderCatalog
 import com.example.core.SecureStorage
 import com.example.core.SecurityGuards
@@ -88,19 +92,31 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                     activeDb?.userProfileDao()?.getProfile(savedUid)
                 }
                 if (localProfile != null) {
-                    val hasPin = secureStorage.hasPin(savedUid) || localProfile.hasPin
-                    val locked = localProfile.appLockEnabled && hasPin
                     _uiState.update {
                         it.copy(
-                            profile = localProfile.copy(hasPin = hasPin),
+                            profile = localProfile,
                             developerApiKey = secureStorage.getDeveloperApiKey(savedUid).orEmpty(),
-                            webhookUrl = secureStorage.getWebhookUrl(savedUid),
-                            isAppLocked = locked,
-                            stage = if (hasPin) AppStage.READY else AppStage.CREATE_PIN
+                            webhookUrl = secureStorage.getWebhookUrl(savedUid)
                         )
                     }
                     syncLivePrices(silent = true)
-                    refreshRemoteData(savedUid)
+                    val loaded = refreshRemoteData(savedUid)
+                    if (loaded) {
+                        val hasPin = _uiState.value.hasTransactionPin
+                        _uiState.update {
+                            it.copy(
+                                isAppLocked = false,
+                                stage = if (hasPin) AppStage.ENTER_PIN else AppStage.CREATE_PIN
+                            )
+                        }
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                stage = AppStage.AUTH,
+                                errorMessage = "Could not load your account from server. Please sign in again."
+                            )
+                        }
+                    }
                     return@launch
                 }
             }
@@ -116,14 +132,8 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             viewModelScope.launch {
                 db.userProfileDao().observeProfile(uid).collect { profile ->
                     if (profile != null) {
-                        val hasPin = secureStorage.hasPin(uid) || profile.hasPin
-                        _uiState.update { it.copy(profile = profile.copy(hasPin = hasPin)) }
+                        _uiState.update { it.copy(profile = profile) }
                     }
-                }
-            },
-            viewModelScope.launch {
-                db.transactionDao().observeTransactions(uid).collect { list ->
-                    _uiState.update { it.copy(transactions = list) }
                 }
             },
             viewModelScope.launch {
@@ -315,7 +325,6 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                     secureStorage.saveSessionTokens(access, refresh, uid, resolvedEmail)
                     bindUserDatabase(uid)
                     hydrateOrCreateProfile(uid, resolvedEmail, userName, userPhone)
-                    refreshRemoteData(uid)
                 }
                 .onFailure { err ->
                     _uiState.update {
@@ -462,7 +471,6 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                     secureStorage.saveSessionTokens(access, session.refreshToken, uid, email)
                     bindUserDatabase(uid)
                     hydrateOrCreateProfile(uid, email, userName, userPhone)
-                    refreshRemoteData(uid)
                 }
                 .onFailure { err ->
                     _uiState.update {
@@ -503,7 +511,6 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
         val db = activeDb ?: DrDataDatabase.getForUser(getApplication(), uid)
         var profile = withContext(Dispatchers.IO) { db.userProfileDao().getProfile(uid) }
         if (profile == null) {
-            val generatedAcct = "99${Math.abs(uid.hashCode() % 90000000 + 10000000)}".take(10)
             profile = UserProfileEntity(
                 id = uid,
                 email = email,
@@ -511,48 +518,58 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 phone = phone,
                 walletBalance = if (SupabaseService.isLiveConfigured) 0.0 else 25000.0,
                 cashbackBalance = if (SupabaseService.isLiveConfigured) 0.0 else 450.0,
-                permBankName = if (SupabaseService.isLiveConfigured) null else "Wema Bank (Monnify)",
-                permAccountNumber = if (SupabaseService.isLiveConfigured) null else generatedAcct,
-                permAccountName = "Dr Data / ${fullName.ifBlank { "User" }}",
-                ninVerified = false,
-                notificationsEnabled = true,
-                hasPin = secureStorage.hasPin(uid)
+                notificationsEnabled = true
             )
             withContext(Dispatchers.IO) {
                 db.userProfileDao().upsertProfile(profile)
-                if (!SupabaseService.isLiveConfigured) {
-                    db.beneficiaryDao().upsert(
-                        BeneficiaryEntity(
-                            id = "ben_phone_1",
-                            userId = uid,
-                            category = "PHONE",
-                            provider = PhoneUtils.detectNetworkFromPhone(phone.ifBlank { "08031234567" }) ?: "MTN",
-                            identifier = phone.ifBlank { "08031234567" },
-                            label = "My Line"
-                        )
-                    )
-                }
             }
         }
-        val hasPin = secureStorage.hasPin(uid) || profile.hasPin
-        val nextStage = if (hasPin) AppStage.READY else AppStage.CREATE_PIN
+        _uiState.update {
+            it.copy(
+                isLoading = true,
+                profile = profile,
+                developerApiKey = secureStorage.getDeveloperApiKey(uid).orEmpty(),
+                webhookUrl = secureStorage.getWebhookUrl(uid),
+                permBankName = null,
+                permAccountNumber = null,
+                permAccountName = null,
+                vaStatus = null,
+                ninVerified = false,
+                permanentAccountLoaded = false,
+                transactionPinHash = null,
+                pinLoaded = false,
+                transactions = emptyList(),
+                historyLoaded = false,
+                historyError = null,
+                isAppLocked = false
+            )
+        }
+        syncLivePrices(silent = true)
+        val loaded = refreshRemoteData(uid)
+        if (!loaded) {
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    stage = AppStage.AUTH,
+                    errorMessage = "Could not load your account details. Please check your connection and sign in again."
+                )
+            }
+            return
+        }
+        val hasPin = _uiState.value.hasTransactionPin
         _uiState.update {
             it.copy(
                 isLoading = false,
-                profile = profile.copy(hasPin = hasPin),
-                developerApiKey = secureStorage.getDeveloperApiKey(uid).orEmpty(),
-                webhookUrl = secureStorage.getWebhookUrl(uid),
-                stage = nextStage,
+                stage = if (hasPin) AppStage.ENTER_PIN else AppStage.CREATE_PIN,
                 isAppLocked = false
             )
         }
         pushNotification("Welcome to Dr Data", "Signed in as ${profile.fullName}.")
-        syncLivePrices(silent = true)
     }
 
-    private suspend fun refreshRemoteData(uid: String) {
-        if (!SupabaseService.isLiveConfigured) return
-        val db = activeDb ?: return
+    private suspend fun refreshRemoteData(uid: String): Boolean {
+        if (!SupabaseService.isLiveConfigured) return true
+        val db = activeDb ?: return false
         SupabaseService.fetchMyProfile(uid).getOrNull()?.let { remote ->
             val current = db.userProfileDao().getProfile(uid)
             val merged = (current ?: UserProfileEntity(uid, remote.email, remote.fullName ?: "", remote.phone ?: "")).copy(
@@ -561,14 +578,15 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 phone = remote.phone ?: current?.phone.orEmpty(),
                 avatarUrl = remote.avatarUrl?.takeIf { it.isNotBlank() },
                 nin = remote.nin ?: current?.nin,
-                ninVerified = remote.ninVerified,
                 walletBalance = remote.walletBalance,
                 cashbackBalance = remote.cashbackBalance,
                 updatedAt = System.currentTimeMillis()
             )
             db.userProfileDao().upsertProfile(merged)
         }
-        SupabaseService.fetchMyUserRow(uid).getOrNull()?.let { remoteUser ->
+        val userRowResult = SupabaseService.fetchMyUserRow(uid)
+        val remoteUser = userRowResult.getOrNull()
+        if (remoteUser != null) {
             val current = db.userProfileDao().getProfile(uid)
             val merged = (current ?: UserProfileEntity(uid, remoteUser.email, remoteUser.fullName ?: "", remoteUser.phone ?: "")).copy(
                 email = remoteUser.email.ifBlank { current?.email.orEmpty() },
@@ -576,49 +594,93 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 phone = remoteUser.phone ?: current?.phone.orEmpty(),
                 walletBalance = remoteUser.walletBalance,
                 cashbackBalance = remoteUser.cashbackBalance,
-                permAccountNumber = remoteUser.permanentAccountNumber?.takeIf { it.isNotBlank() } ?: current?.permAccountNumber,
                 updatedAt = System.currentTimeMillis()
             )
             db.userProfileDao().upsertProfile(merged)
-        }
-        SupabaseService.fetchVirtualAccounts(uid).getOrNull()?.let { accounts ->
-            val perm = accounts.firstOrNull { it.accountType.equals("permanent", true) }
-            val dyn = accounts.firstOrNull { it.accountType.equals("dynamic", true) }
-            val current = db.userProfileDao().getProfile(uid)
-            if (current != null && (perm != null || dyn != null)) {
-                db.userProfileDao().upsertProfile(
-                    current.copy(
-                        permBankName = perm?.bankName ?: current.permBankName,
-                        permAccountNumber = perm?.accountNumber ?: current.permAccountNumber,
-                        permAccountName = perm?.accountName ?: current.permAccountName,
-                        dynamicBankName = if (dyn != null || !current.dynamicAccountNumber.isNullOrBlank()) "Flutterwave MFB" else current.dynamicBankName,
-                        dynamicAccountNumber = dyn?.accountNumber ?: current.dynamicAccountNumber,
-                        dynamicAccountName = if (dyn != null || !current.dynamicAccountNumber.isNullOrBlank()) "Wallet topup" else current.dynamicAccountName,
-                        dynamicExpiresAt = dyn?.expiresAt ?: current.dynamicExpiresAt
-                    )
+            // Single source of truth: public.users controls PIN, permanent account, and read-only history.
+            _uiState.update {
+                it.copy(
+                    transactionPinHash = remoteUser.transactionPin?.takeIf { p -> p.isNotBlank() },
+                    pinLoaded = true,
+                    permAccountNumber = remoteUser.permanentAccountNumber?.takeIf { acct -> acct.isNotBlank() && acct != "—" },
+                    permBankName = remoteUser.permanentAccountBank?.takeIf { b -> b.isNotBlank() },
+                    permAccountName = remoteUser.permanentAccountName?.takeIf { n -> n.isNotBlank() },
+                    vaStatus = remoteUser.vaStatus?.takeIf { s -> s.isNotBlank() },
+                    ninVerified = remoteUser.ninVerified,
+                    permanentAccountLoaded = true,
+                    transactions = remoteUser.transactionHistory,
+                    historyLoaded = true,
+                    historyError = null,
+                    isLoadingHistory = false
                 )
             }
-        }
-        SupabaseService.fetchMyTransactions(userId = uid).getOrNull()?.let { list ->
-            val entities = list.map { rt ->
-                TransactionEntity(
-                    id = rt.id.ifBlank { UUID.randomUUID().toString() },
-                    userId = uid,
-                    reference = rt.reference,
-                    serviceType = rt.serviceType,
-                    provider = rt.provider,
-                    recipient = rt.recipient,
-                    amount = rt.amount,
-                    discountOrCashback = rt.discountOrCashback,
-                    status = rt.status,
-                    timestamp = System.currentTimeMillis(),
-                    tokenOrDetails = rt.tokenOrDetails,
-                    customerName = rt.customerName,
-                    title = rt.title.ifBlank { "${rt.provider} ${rt.serviceType}" },
-                    createdAt = rt.createdAt
+            return true
+        } else if (userRowResult.isSuccess) {
+            _uiState.update {
+                it.copy(
+                    transactionPinHash = null,
+                    pinLoaded = true,
+                    permAccountNumber = null,
+                    permBankName = null,
+                    permAccountName = null,
+                    vaStatus = null,
+                    ninVerified = false,
+                    permanentAccountLoaded = true,
+                    transactions = emptyList(),
+                    historyLoaded = true,
+                    historyError = null,
+                    isLoadingHistory = false
                 )
             }
-            db.transactionDao().upsertAll(entities)
+            return true
+        } else {
+            val errMsg = friendlyFailure(userRowResult.exceptionOrNull(), "Could not load transaction history.")
+            _uiState.update {
+                it.copy(
+                    permanentAccountLoaded = true,
+                    historyLoaded = true,
+                    historyError = errMsg,
+                    isLoadingHistory = false
+                )
+            }
+            return false
+        }
+    }
+
+    fun refreshTransactionHistory() {
+        val uid = _uiState.value.profile?.id ?: return
+        if (!NetworkUtils.isOnline(getApplication())) {
+            _uiState.update {
+                it.copy(
+                    isLoadingHistory = false,
+                    historyLoaded = true,
+                    historyError = NetworkUtils.OFFLINE_MESSAGE
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingHistory = true, historyError = null) }
+            SupabaseService.fetchMyTransactionHistory(uid)
+                .onSuccess { list ->
+                    _uiState.update {
+                        it.copy(
+                            transactions = list,
+                            isLoadingHistory = false,
+                            historyLoaded = true,
+                            historyError = null
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isLoadingHistory = false,
+                            historyLoaded = true,
+                            historyError = friendlyFailure(err, "Could not load transaction history.")
+                        )
+                    }
+                }
         }
     }
 
@@ -811,27 +873,57 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         val profile = _uiState.value.profile ?: return
+        if (!requireOnline()) return
         viewModelScope.launch {
-            secureStorage.savePinHash(profile.id, pin)
-            if (SupabaseService.isLiveConfigured) {
-                SupabaseService.setTransactionPin(pin)
-            }
-            val updated = profile.copy(hasPin = true, updatedAt = System.currentTimeMillis())
-            withContext(Dispatchers.IO) { activeDb?.userProfileDao()?.upsertProfile(updated) }
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            val hashed = PinHasher.hashPin(pin)
+            SupabaseService.saveTransactionPinHash(profile.id, hashed)
+                .onSuccess { savedHash ->
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            transactionPinHash = savedHash,
+                            pinLoaded = true,
+                            stage = AppStage.READY,
+                            statusBanner = "4-digit Transaction PIN saved.",
+                            errorMessage = null
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = friendlyFailure(err, "Could not save transaction PIN.")
+                        )
+                    }
+                }
+        }
+    }
+
+    fun unlockEntryPin(pin: String): Boolean {
+        if (pin.length != 4 || !pin.all { it.isDigit() }) {
+            _uiState.update { it.copy(errorMessage = "Enter your 4-digit PIN.") }
+            return false
+        }
+        return if (verifyPin(pin)) {
             _uiState.update {
                 it.copy(
-                    profile = updated,
                     stage = AppStage.READY,
-                    statusBanner = "4-digit Transaction PIN secured.",
+                    isAppLocked = false,
                     errorMessage = null
                 )
             }
+            true
+        } else {
+            _uiState.update { it.copy(errorMessage = "Incorrect Transaction PIN. Try again.") }
+            false
         }
     }
 
     fun changePin(oldPin: String, newPin: String, confirmPin: String, onDone: () -> Unit) {
         val profile = _uiState.value.profile ?: return
-        if (!secureStorage.verifyPin(profile.id, oldPin)) {
+        if (!verifyPin(oldPin)) {
             _uiState.update { it.copy(errorMessage = "Current PIN is incorrect.") }
             return
         }
@@ -839,27 +931,40 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { it.copy(errorMessage = "New 4-digit PINs must match.") }
             return
         }
+        if (!requireOnline()) return
         viewModelScope.launch {
-            secureStorage.savePinHash(profile.id, newPin)
-            if (SupabaseService.isLiveConfigured) {
-                SupabaseService.changeTransactionPin(oldPin, newPin)
-            }
-            _uiState.update { it.copy(infoMessage = "Transaction PIN updated.", errorMessage = null) }
-            onDone()
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            val hashed = PinHasher.hashPin(newPin)
+            SupabaseService.saveTransactionPinHash(profile.id, hashed)
+                .onSuccess { savedHash ->
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            transactionPinHash = savedHash,
+                            pinLoaded = true,
+                            infoMessage = "Transaction PIN updated.",
+                            errorMessage = null
+                        )
+                    }
+                    onDone()
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = friendlyFailure(err, "Could not update transaction PIN.")
+                        )
+                    }
+                }
         }
     }
 
     fun verifyPin(pin: String): Boolean {
-        val profile = _uiState.value.profile ?: return false
-        if (SupabaseService.isLiveConfigured) {
-            // Local constant-time check backs instant UI; Supabase RPC also validates server-side on order execution.
-        }
-        return secureStorage.verifyPin(profile.id, pin)
+        return PinHasher.verifyPin(pin, _uiState.value.transactionPinHash)
     }
 
     fun lockAppNow() {
-        val profile = _uiState.value.profile ?: return
-        if (!profile.hasPin && !secureStorage.hasPin(profile.id)) {
+        if (!_uiState.value.hasTransactionPin) {
             _uiState.update { it.copy(errorMessage = "Create a 4-digit PIN first to lock the app.") }
             return
         }
@@ -1135,7 +1240,6 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             withContext(Dispatchers.IO) {
-                activeDb?.transactionDao()?.upsert(tx)
                 if (beneficiaryCategory != null && recipient.isNotBlank()) {
                     activeDb?.beneficiaryDao()?.upsert(
                         BeneficiaryEntity(
@@ -1152,6 +1256,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             if (SupabaseService.isLiveConfigured) {
+                // Reload balance and read-only transaction_history from public.users after every successful purchase.
                 refreshRemoteData(profile.id)
             }
             val latestProfile = withContext(Dispatchers.IO) {
@@ -1226,70 +1331,45 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                     fallbackName = "Dr Data / ${profile.fullName}",
                     isDynamic = false
                 )
-                if (parsed.accountNumber.isNotBlank()) {
-                    val updated = profile.copy(
-                        permBankName = parsed.bankName,
-                        permAccountNumber = parsed.accountNumber,
-                        permAccountName = parsed.accountName,
-                        ninVerified = profile.ninVerified || cleanNin.length == 11,
-                        updatedAt = System.currentTimeMillis()
-                    )
-                    withContext(Dispatchers.IO) { activeDb?.userProfileDao()?.upsertProfile(updated) }
+                // Always re-read public.users as the single source of truth (never set local flags).
+                refreshRemoteData(profile.id)
+                val latestState = _uiState.value
+                val acctNum = latestState.permAccountNumber?.takeIf { it.isNotBlank() }
+                    ?: parsed.accountNumber.takeIf { it.isNotBlank() }
+                if (!acctNum.isNullOrBlank() && latestState.hasActivePermanentAccount) {
+                    val bankLabel = latestState.permBankName?.takeIf { it.isNotBlank() }
+                        ?: parsed.bankName.ifBlank { "Dedicated Virtual Account" }
+                    val nameLabel = latestState.permAccountName?.takeIf { it.isNotBlank() }
+                        ?: parsed.accountName.ifBlank { "Dr Data / ${profile.fullName}" }
                     pushNotification(
                         "Permanent Account Ready",
-                        "Your dedicated account ${parsed.accountNumber} (${parsed.bankName}) is ready."
+                        "Your dedicated account $acctNum ($bankLabel) is ready."
                     )
                     _uiState.update {
                         it.copy(
                             isCreatingPermanentAccount = false,
                             permanentAccountError = null,
-                            profile = updated,
-                            statusBanner = "Permanent account ${parsed.accountNumber} created."
+                            permBankName = bankLabel,
+                            permAccountName = nameLabel,
+                            statusBanner = "Permanent account $acctNum created."
+                        )
+                    }
+                } else if (!acctNum.isNullOrBlank()) {
+                    _uiState.update {
+                        it.copy(
+                            isCreatingPermanentAccount = false,
+                            permanentAccountError = null,
+                            statusBanner = "Account request submitted. Refreshing status from server."
                         )
                     }
                 } else {
-                    // Check if the Edge Function persisted the account in users.permanent_account_number or virtual_accounts
-                    val remoteUserAcct = SupabaseService.fetchMyUserRow(profile.id)
-                        .getOrNull()
-                        ?.permanentAccountNumber
-                        ?.takeIf { it.isNotBlank() }
-                    val remotePerm = if (remoteUserAcct == null) {
-                        SupabaseService.fetchVirtualAccounts(profile.id)
-                            .getOrNull()
-                            ?.firstOrNull { it.accountType.equals("permanent", true) && it.accountNumber.isNotBlank() }
-                    } else null
-                    val foundAccountNumber = remoteUserAcct ?: remotePerm?.accountNumber
-                    if (!foundAccountNumber.isNullOrBlank()) {
-                        val foundBank = remotePerm?.bankName?.ifBlank { "Dedicated Virtual Account" } ?: "Dedicated Virtual Account"
-                        val foundName = remotePerm?.accountName?.ifBlank { "Dr Data / ${profile.fullName}" } ?: "Dr Data / ${profile.fullName}"
-                        val updated = profile.copy(
-                            permBankName = foundBank,
-                            permAccountNumber = foundAccountNumber,
-                            permAccountName = foundName,
-                            updatedAt = System.currentTimeMillis()
+                    val msg = parsed.errorMessage ?: "Server did not return a permanent account number."
+                    _uiState.update {
+                        it.copy(
+                            isCreatingPermanentAccount = false,
+                            permanentAccountError = msg,
+                            errorMessage = msg
                         )
-                        withContext(Dispatchers.IO) { activeDb?.userProfileDao()?.upsertProfile(updated) }
-                        pushNotification(
-                            "Permanent Account Ready",
-                            "Your dedicated account $foundAccountNumber is ready."
-                        )
-                        _uiState.update {
-                            it.copy(
-                                isCreatingPermanentAccount = false,
-                                permanentAccountError = null,
-                                profile = updated,
-                                statusBanner = "Permanent account $foundAccountNumber created."
-                            )
-                        }
-                    } else {
-                        val msg = parsed.errorMessage ?: "Server did not return a permanent account number."
-                        _uiState.update {
-                            it.copy(
-                                isCreatingPermanentAccount = false,
-                                permanentAccountError = msg,
-                                errorMessage = msg
-                            )
-                        }
                     }
                 }
             }
@@ -1397,7 +1477,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 reference = reference,
                 serviceType = "WALLET_FUNDING",
                 provider = source,
-                recipient = profile.permAccountNumber ?: profile.email,
+                recipient = _uiState.value.permAccountNumber ?: profile.email,
                 amount = amount,
                 status = "SUCCESS",
                 timestamp = System.currentTimeMillis(),
@@ -1407,7 +1487,6 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             )
             withContext(Dispatchers.IO) {
                 activeDb?.userProfileDao()?.upsertProfile(updated)
-                activeDb?.transactionDao()?.upsert(tx)
             }
             pushNotification("Wallet Credited", "${PhoneUtils.formatNaira(amount)} added via $source.")
             _uiState.update {
@@ -1419,21 +1498,6 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
         }
-    }
-
-    fun deleteTransaction(id: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            activeDb?.transactionDao()?.deleteById(id)
-        }
-        _uiState.update { it.copy(statusBanner = "Transaction deleted.") }
-    }
-
-    fun clearAllTransactions() {
-        val uid = _uiState.value.profile?.id ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            activeDb?.transactionDao()?.clearAllForUser(uid)
-        }
-        _uiState.update { it.copy(statusBanner = "Transaction history cleared.") }
     }
 
     fun updatePreference(
@@ -1454,14 +1518,27 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(profile = updated) }
     }
 
-    fun updateAvatarFromUri(uri: Uri) {
+    fun reportCameraError(message: String) {
+        _uiState.update { it.copy(errorMessage = message, statusBanner = message) }
+    }
+
+    fun updateAvatarFromCameraUri(uri: Uri) {
+        updateAvatarFromUri(uri, compressIfCamera = true)
+    }
+
+    fun updateAvatarFromUri(uri: Uri, compressIfCamera: Boolean = false) {
         val profile = _uiState.value.profile ?: return
         if (!requireOnline()) return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
             val resolver = getApplication<Application>().contentResolver
-            val mimeType = resolver.getType(uri)?.trim()?.lowercase()
-            if (!mimeType.isNullOrBlank() &&
+            val mimeType = if (compressIfCamera) {
+                "image/jpeg"
+            } else {
+                resolver.getType(uri)?.trim()?.lowercase()
+            }
+            if (!compressIfCamera &&
+                !mimeType.isNullOrBlank() &&
                 mimeType !in setOf("image/jpeg", "image/jpg", "image/png", "image/webp")
             ) {
                 _uiState.update {
@@ -1473,33 +1550,47 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             val readOutcome = withContext(Dispatchers.IO) {
                 try {
                     val maxAllowed = SupabaseService.AVATAR_MAX_BYTES
-                    val stream = resolver.openInputStream(uri)
-                        ?: return@withContext Pair<ByteArray?, String?>(null, "Could not open the selected image. Please try another file.")
-                    stream.use { input ->
-                        val out = ByteArrayOutputStream()
-                        val buffer = ByteArray(16 * 1024)
-                        var total = 0
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read <= 0) break
-                            total += read
-                            if (total > maxAllowed) {
-                                return@withContext Pair<ByteArray?, String?>(
-                                    null,
-                                    "Image is too large. Please choose a photo under 2 MB."
-                                )
+                    if (compressIfCamera) {
+                        compressCameraCaptureUnderLimit(uri, maxAllowed)
+                    } else {
+                        val stream = resolver.openInputStream(uri)
+                            ?: return@withContext Pair<ByteArray?, String?>(null, "Could not open the selected image. Please try another file.")
+                        stream.use { input ->
+                            val out = ByteArrayOutputStream()
+                            val buffer = ByteArray(16 * 1024)
+                            var total = 0
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                total += read
+                                if (total > maxAllowed) {
+                                    return@withContext Pair<ByteArray?, String?>(
+                                        null,
+                                        "Image is too large. Please choose a photo under 2 MB."
+                                    )
+                                }
+                                out.write(buffer, 0, read)
                             }
-                            out.write(buffer, 0, read)
-                        }
-                        val bytes = out.toByteArray()
-                        if (bytes.isEmpty()) {
-                            Pair(null, "Could not read the selected image. Please try another file.")
-                        } else {
-                            Pair(bytes, null)
+                            val bytes = out.toByteArray()
+                            if (bytes.isEmpty()) {
+                                Pair(null, "Could not read the selected image. Please try another file.")
+                            } else {
+                                Pair(bytes, null)
+                            }
                         }
                     }
                 } catch (_: Throwable) {
                     Pair(null, "Unable to read the selected image. Please try again.")
+                } finally {
+                    if (compressIfCamera) {
+                        runCatching {
+                            val name = uri.lastPathSegment
+                            if (!name.isNullOrBlank()) {
+                                val f = File(File(getApplication<Application>().cacheDir, "avatars"), name)
+                                if (f.exists()) f.delete()
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1542,37 +1633,80 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun updateAvatarFromUrl(url: String) {
-        val clean = url.trim()
-        if (!clean.startsWith("https://")) {
-            _uiState.update { it.copy(errorMessage = "Avatar URL must start with https://") }
-            return
+    private fun compressCameraCaptureUnderLimit(uri: Uri, maxBytes: Int): Pair<ByteArray?, String?> {
+        val resolver = getApplication<Application>().contentResolver
+        val raw = resolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: return Pair(null, "Could not read the captured photo. Please try again.")
+        if (raw.isEmpty()) {
+            return Pair(null, "Could not read the captured photo. Please try again.")
         }
-        val profile = _uiState.value.profile ?: return
-        if (!requireOnline()) return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
-            val saveResult = SupabaseService.setAvatarUrl(profile.id, clean)
-            if (saveResult.isFailure) {
-                _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        errorMessage = saveResult.exceptionOrNull()?.message ?: "Could not save profile picture."
-                    )
-                }
-                return@launch
-            }
-            val updated = profile.copy(avatarUrl = clean, updatedAt = System.currentTimeMillis())
-            withContext(Dispatchers.IO) { activeDb?.userProfileDao()?.upsertProfile(updated) }
-            _uiState.update {
-                it.copy(
-                    isLoading = false,
-                    profile = updated,
-                    infoMessage = "Profile picture updated.",
-                    statusBanner = "Profile picture updated."
+
+        val orientation = runCatching {
+            resolver.openInputStream(uri)?.use {
+                ExifInterface(it).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
                 )
+            } ?: ExifInterface.ORIENTATION_NORMAL
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+        if (raw.size <= maxBytes && orientation == ExifInterface.ORIENTATION_NORMAL) {
+            return Pair(raw, null)
+        }
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+        var sample = 1
+        while (bounds.outWidth / sample > 1600 || bounds.outHeight / sample > 1600) {
+            sample *= 2
+        }
+
+        val decoded = BitmapFactory.decodeByteArray(
+            raw,
+            0,
+            raw.size,
+            BitmapFactory.Options().apply { inSampleSize = sample }
+        ) ?: return Pair(null, "Could not process the captured photo. Please try again.")
+
+        val matrix = Matrix().apply {
+            when (orientation) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> postRotate(90f)
+                ExifInterface.ORIENTATION_ROTATE_180 -> postRotate(180f)
+                ExifInterface.ORIENTATION_ROTATE_270 -> postRotate(270f)
             }
         }
+        var currentBitmap = if (orientation != ExifInterface.ORIENTATION_NORMAL && !matrix.isIdentity) {
+            val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+            if (rotated !== decoded) decoded.recycle()
+            rotated
+        } else {
+            decoded
+        }
+
+        val maxEdges = intArrayOf(1440, 1080, 800, 640)
+        val qualities = intArrayOf(88, 78, 68, 56, 44)
+        for (edge in maxEdges) {
+            val maxDim = maxOf(currentBitmap.width, currentBitmap.height)
+            if (maxDim > edge) {
+                val scale = edge.toFloat() / maxDim.toFloat()
+                val nextW = (currentBitmap.width * scale).toInt().coerceAtLeast(1)
+                val nextH = (currentBitmap.height * scale).toInt().coerceAtLeast(1)
+                val scaled = Bitmap.createScaledBitmap(currentBitmap, nextW, nextH, true)
+                if (scaled !== currentBitmap) currentBitmap.recycle()
+                currentBitmap = scaled
+            }
+            for (q in qualities) {
+                val out = ByteArrayOutputStream()
+                currentBitmap.compress(Bitmap.CompressFormat.JPEG, q, out)
+                val candidate = out.toByteArray()
+                if (candidate.size <= maxBytes) {
+                    currentBitmap.recycle()
+                    return Pair(candidate, null)
+                }
+            }
+        }
+        currentBitmap.recycle()
+        return Pair(null, "Captured photo is too large. Please try again.")
     }
 
     fun removeAvatar() {
@@ -1806,10 +1940,10 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             val updated = profile.copy(
                 nin = clean.take(3) + "*****" + clean.takeLast(3),
                 ninHash = hash,
-                ninVerified = true,
                 updatedAt = System.currentTimeMillis()
             )
             withContext(Dispatchers.IO) { activeDb?.userProfileDao()?.upsertProfile(updated) }
+            // Keep ninVerified strictly from public.users (do not set locally).
             _uiState.update { it.copy(profile = updated, statusBanner = "NIN saved securely with SHA-256 hash.") }
         }
     }
@@ -1961,6 +2095,17 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                     authMode = AuthMode.LOGIN,
                     profile = null,
                     transactions = emptyList(),
+                    permBankName = null,
+                    permAccountNumber = null,
+                    permAccountName = null,
+                    vaStatus = null,
+                    ninVerified = false,
+                    permanentAccountLoaded = false,
+                    transactionPinHash = null,
+                    pinLoaded = false,
+                    isLoadingHistory = false,
+                    historyError = null,
+                    historyLoaded = false,
                     isAppLocked = false,
                     activeReceipt = null,
                     statusBanner = null,
@@ -1985,10 +2130,8 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 return@launch
             }
-            secureStorage.clearPin(profile.id)
             secureStorage.clearSession()
             withContext(Dispatchers.IO) {
-                activeDb?.transactionDao()?.clearAllForUser(profile.id)
                 activeDb?.userProfileDao()?.clearAll()
             }
             dbJobs.forEach { it.cancel() }
@@ -2001,6 +2144,17 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                     authMode = AuthMode.LOGIN,
                     profile = null,
                     transactions = emptyList(),
+                    permBankName = null,
+                    permAccountNumber = null,
+                    permAccountName = null,
+                    vaStatus = null,
+                    ninVerified = false,
+                    permanentAccountLoaded = false,
+                    transactionPinHash = null,
+                    pinLoaded = false,
+                    isLoadingHistory = false,
+                    historyError = null,
+                    historyLoaded = false,
                     errorMessage = null,
                     infoMessage = "Account deleted successfully."
                 )

@@ -224,13 +224,18 @@ fun TransactionReceiptDialog(
     }
     val receiptText = buildString {
         appendLine("Dr Data Transaction Receipt")
-        appendLine("Service: ${tx.title}")
-        appendLine("Provider: ${tx.provider}")
-        appendLine("Recipient: ${tx.recipient}")
+        appendLine("Service: ${tx.title.ifBlank { "Transaction" }}")
+        if (tx.provider.isNotBlank()) appendLine("Provider: ${tx.provider}")
+        if (tx.recipient.isNotBlank()) appendLine("Recipient: ${tx.recipient}")
         appendLine("Amount: ${PhoneUtils.formatNaira(tx.amount)}")
         if (tx.discountOrCashback > 0) appendLine("Cashback: ${PhoneUtils.formatNaira(tx.discountOrCashback)}")
-        appendLine("Status: ${tx.status}")
-        appendLine("Reference: ${tx.reference}")
+        appendLine("Status: ${tx.status.ifBlank { "UNKNOWN" }}")
+        if (tx.orderId.isNotBlank()) appendLine("Order ID: ${tx.orderId}")
+        if (tx.reference.isNotBlank()) appendLine("Reference: ${tx.reference}")
+        if (tx.createdAt.isNotBlank()) appendLine("Date: ${tx.createdAt}")
+        tx.extraFields.forEach { (label, value) ->
+            if (value.isNotBlank()) appendLine("$label: $value")
+        }
         if (!tx.tokenOrDetails.isNullOrBlank()) appendLine("Details: ${tx.tokenOrDetails}")
         appendLine("— ${SupportInfo.APP_VERSION}")
     }
@@ -246,7 +251,9 @@ fun TransactionReceiptDialog(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    ProviderBadge(code = tx.provider, size = 48.dp)
+                    if (tx.provider.isNotBlank()) {
+                        ProviderBadge(code = tx.provider, size = 48.dp)
+                    }
                     Box(
                         modifier = Modifier
                             .size(48.dp)
@@ -258,7 +265,7 @@ fun TransactionReceiptDialog(
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                Text(tx.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(tx.title.ifBlank { "Transaction" }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(
                     PhoneUtils.formatNaira(tx.amount),
                     style = MaterialTheme.typography.headlineMedium,
@@ -269,15 +276,19 @@ fun TransactionReceiptDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ReceiptRow("Status", tx.status, statusColor)
-                ReceiptRow("Provider", tx.provider)
-                ReceiptRow("Recipient", tx.recipient)
+                ReceiptRow("Status", tx.status.ifBlank { "UNKNOWN" }, statusColor)
+                if (tx.provider.isNotBlank()) ReceiptRow("Provider", tx.provider)
+                if (tx.recipient.isNotBlank()) ReceiptRow("Recipient", tx.recipient)
                 if (!tx.customerName.isNullOrBlank()) ReceiptRow("Customer", tx.customerName)
                 if (tx.discountOrCashback > 0) {
                     ReceiptRow("Cashback", "+${PhoneUtils.formatNaira(tx.discountOrCashback)}", StatusSuccess)
                 }
-                ReceiptRow("Reference", tx.reference)
-                if (!tx.createdAt.isNullOrBlank()) ReceiptRow("Date", tx.createdAt)
+                if (tx.orderId.isNotBlank()) ReceiptRow("Order ID", tx.orderId)
+                if (tx.reference.isNotBlank()) ReceiptRow("Reference", tx.reference)
+                if (tx.createdAt.isNotBlank()) ReceiptRow("Date", tx.createdAt)
+                tx.extraFields.forEach { (label, value) ->
+                    if (value.isNotBlank()) ReceiptRow(label, value)
+                }
                 if (!tx.tokenOrDetails.isNullOrBlank()) {
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                     Box(
