@@ -158,7 +158,8 @@ private fun DrDataRoot(viewModel: DrDataViewModel) {
                 onForgotPassword = viewModel::sendPasswordReset,
                 onVerifyRecoveryOtp = viewModel::verifyRecoveryOtp,
                 onResendRecoveryOtp = viewModel::resendRecoveryOtp,
-                onCompletePasswordReset = viewModel::completePasswordReset
+                onCompletePasswordReset = viewModel::completePasswordReset,
+                onEmailEdited = viewModel::clearAuthEmailError
             )
             AppStage.CREATE_PIN -> CreatePinScreen(
                 errorMessage = state.errorMessage,
@@ -354,6 +355,16 @@ private fun DrDataRoot(viewModel: DrDataViewModel) {
                             composable<RouteSecurity> {
                                 SecurityProfileScreen(
                                     state = state,
+                                    onBack = {
+                                        if (!navController.popBackStack()) {
+                                            navController.navigate(RouteHome) {
+                                                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                                launchSingleTop = true
+                                                restoreState = true
+                                            }
+                                        }
+                                    },
+                                    onCreatePermanentAccount = viewModel::createPermanentAccount,
                                     onUpdatePreference = viewModel::updatePreference,
                                     onToggleDarkMode = viewModel::setDarkModeOverride,
                                     onLockAppNow = viewModel::lockAppNow,

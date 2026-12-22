@@ -73,6 +73,7 @@ data class DrDataUiState(
     val isLiveBackend: Boolean = false,
     val statusBanner: String? = null,
     val errorMessage: String? = null,
+    val authEmailError: String? = null,
     val infoMessage: String? = null,
     val isBalanceHidden: Boolean = false,
     val isAppLocked: Boolean = false,

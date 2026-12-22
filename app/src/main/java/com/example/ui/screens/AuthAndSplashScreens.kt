@@ -169,7 +169,8 @@ fun AuthScreen(
     onForgotPassword: (String) -> Unit,
     onVerifyRecoveryOtp: (String) -> Unit,
     onResendRecoveryOtp: () -> Unit,
-    onCompletePasswordReset: (String, String) -> Unit
+    onCompletePasswordReset: (String, String) -> Unit,
+    onEmailEdited: () -> Unit = {}
 ) {
     var fullName by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
@@ -458,11 +459,26 @@ fun AuthScreen(
                                 )
                             }
 
+                            val showEmailError = !state.authEmailError.isNullOrBlank() &&
+                                (state.authMode == AuthMode.SIGN_UP || state.authMode == AuthMode.FORGOT_PASSWORD)
                             OutlinedTextField(
                                 value = email,
-                                onValueChange = { email = it },
+                                onValueChange = {
+                                    email = it
+                                    if (showEmailError) onEmailEdited()
+                                },
                                 label = { Text("Email Address") },
                                 leadingIcon = { Icon(Icons.Filled.Email, contentDescription = null) },
+                                isError = showEmailError,
+                                supportingText = if (showEmailError) {
+                                    {
+                                        Text(
+                                            text = state.authEmailError.orEmpty(),
+                                            color = MaterialTheme.colorScheme.error,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                } else null,
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(
                                     keyboardType = KeyboardType.Email,
@@ -581,7 +597,7 @@ fun AuthScreen(
                         }
                         } // close else (non-OTP/non-reset form branch)
 
-                        state.errorMessage?.let {
+                        state.errorMessage?.takeIf { it != state.authEmailError }?.let {
                             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                         }
                         state.infoMessage?.let {

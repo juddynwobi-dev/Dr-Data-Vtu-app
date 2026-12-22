@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { gw, OFFLINE_MESSAGE, type GatewayUser } from '../lib/gateway';
 import {
+  ArrowLeft,
   Building2,
   Camera,
+  CheckCircle2,
   Copy,
   ExternalLink,
   Heart,
@@ -19,9 +21,12 @@ import {
   BANKING_APPS,
   CABLE_PROVIDERS,
   calculateCashbackFloor,
+  dataPackageTabsFor,
   DISCOS,
+  filterDataPlansByTab,
   findAirtimeRate,
   findElectricityRate,
+  networkAccentHex,
   TELECOMS,
   type CablePlan,
   type DataPlan,
@@ -36,7 +41,7 @@ import {
   isValidNigerianPhone,
   normalizeNigerianPhone,
 } from '../lib/phone';
-import { NetworkPill, ProviderBadge } from './Badges';
+import { NetworkCircleLogo, NetworkPill, ProviderBadge } from './Badges';
 import { CustomerSupportCard, PinConfirmModal } from './Modals';
 
 interface PurchasePayload {
@@ -309,8 +314,9 @@ export const DataView: React.FC<{
   const detected = useMemo(() => detectNetworkFromPhone(phone), [phone]);
   const [manualNetwork, setManualNetwork] = useState(detectNetworkFromPhone(defaultPhone) ?? 'MTN');
   const network = detected ?? manualNetwork;
-  const [category, setCategory] = useState('All');
+  const [activeTab, setActiveTab] = useState('SME Data');
   const [pendingPlan, setPendingPlan] = useState<DataPlan | null>(null);
+  const [phoneHintError, setPhoneHintError] = useState<string | null>(null);
   const [isOffline, setIsOffline] = useState(
     () => (typeof navigator !== 'undefined' ? !navigator.onLine : false),
   );
@@ -334,6 +340,7 @@ export const DataView: React.FC<{
 
   const handleRefresh = () => {
     setOfflineNotice(null);
+    setPhoneHintError(null);
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       setIsOffline(true);
     } else {
@@ -348,87 +355,132 @@ export const DataView: React.FC<{
   }, [onRefresh]);
 
   const isOnlineWithLiveData = !isOffline && !priceError && !isLoadingPrices;
-  const networkPlans = plans.filter((p) => p.network.toLowerCase() === network.toLowerCase());
-  const categories = useMemo(() => {
+  const networkPlans = useMemo(
+    () => plans.filter((p) => p.network.toLowerCase() === network.toLowerCase()),
+    [plans, network],
+  );
+  const packageTabs = useMemo(() => {
     if (!isOnlineWithLiveData) return [];
-    const base = Array.from(new Set(networkPlans.map((p) => p.category)));
-    // Only 9mobile includes a Daily category when online even if vtu_prices has no Daily rows.
-    if (network.toLowerCase() === '9mobile' && !base.some((c) => c.toLowerCase() === 'daily')) {
-      base.unshift('Daily');
-    }
-    return ['All', ...base];
+    return dataPackageTabsFor(network, networkPlans);
   }, [networkPlans, network, isOnlineWithLiveData]);
-  const visible =
-    category === 'All'
-      ? networkPlans
-      : networkPlans.filter((p) => p.category.toLowerCase() === category.toLowerCase());
+
+  useEffect(() => {
+    if (packageTabs.length > 0 && !packageTabs.some((t) => t.toLowerCase() === activeTab.toLowerCase())) {
+      setActiveTab(packageTabs[0]);
+    }
+  }, [packageTabs, activeTab]);
+
+  const visible = useMemo(
+    () => filterDataPlansByTab(network, activeTab, networkPlans),
+    [networkPlans, network, activeTab],
+  );
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 max-w-2xl">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-2xl font-bold">Data Bundles</h2>
-          <p className="text-sm text-slate-500 dark:text-slate-400">Live rates with instant delivery</p>
-        </div>
+        <h2 className="text-2xl font-bold">Buy Data Bundle</h2>
         <button
           onClick={handleRefresh}
           className="inline-flex items-center gap-2 rounded-xl border border-slate-300 dark:border-navy-outline px-4 py-2 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-navy-card"
         >
-          <RefreshCw className={`w-3.5 h-3.5 ${isLoadingPrices ? 'animate-spin' : ''}`} /> Refresh Prices
+          <RefreshCw className={`w-3.5 h-3.5 ${isLoadingPrices ? 'animate-spin' : ''}`} /> Refresh
         </button>
       </div>
 
-      <div className="rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-5 space-y-4">
+      {/* 1. Select Network */}
+      <div className="space-y-2.5">
+        <h3 className="text-sm font-bold">1. Select Network</h3>
         <div className="grid grid-cols-4 gap-3">
-          {TELECOMS.map((t) => (
-            <button
-              key={t.code}
-              onClick={() => {
-                setManualNetwork(t.code);
-                setCategory('All');
-              }}
-              className={`rounded-xl border p-3 flex flex-col items-center gap-1.5 ${
-                network === t.code ? 'border-brand bg-brand-light/60 dark:bg-brand-dark/30' : 'border-slate-200 dark:border-navy-outline'
-              }`}
-            >
-              <ProviderBadge code={t.code} size="sm" active={network === t.code} />
-              <span className="text-xs font-semibold">{t.code}</span>
-            </button>
-          ))}
+          {TELECOMS.map((t) => {
+            const active = network.toLowerCase() === t.code.toLowerCase();
+            return (
+              <button
+                type="button"
+                key={t.code}
+                onClick={() => {
+                  setManualNetwork(t.code);
+                  setActiveTab('SME Data');
+                }}
+                style={active ? { borderColor: networkAccentHex(t.code) } : undefined}
+                className={`rounded-2xl bg-white dark:bg-navy-surface p-3 flex flex-col items-center gap-2 transition ${
+                  active ? 'border-2' : 'border border-slate-200 dark:border-navy-outline'
+                }`}
+              >
+                <ProviderBadge code={t.code} size="md" active={false} />
+                <span className="text-xs font-semibold">{t.code}</span>
+              </button>
+            );
+          })}
         </div>
+      </div>
 
-        <div className="relative">
+      {/* 2. Recipient Phone */}
+      <div className="space-y-2.5">
+        <h3 className="text-sm font-bold">2. Recipient Phone</h3>
+        <div
+          className={`flex items-center rounded-2xl border px-3 py-2.5 bg-white dark:bg-navy-surface/50 ${
+            phoneHintError ? 'border-red-500' : 'border-slate-300 dark:border-navy-outline'
+          }`}
+        >
+          <div className="relative flex items-center gap-1 pr-3 mr-3 border-r border-slate-300 dark:border-navy-outline shrink-0">
+            <NetworkCircleLogo code={network} size={30} />
+            <span className="text-emerald-500 text-xs">▾</span>
+            <select
+              aria-label="Choose network"
+              value={network}
+              onChange={(e) => {
+                setManualNetwork(e.target.value);
+                setActiveTab('SME Data');
+              }}
+              className="absolute inset-0 opacity-0 cursor-pointer"
+            >
+              {TELECOMS.map((t) => (
+                <option key={t.code} value={t.code}>
+                  {t.code}
+                </option>
+              ))}
+            </select>
+          </div>
           <input
             type="tel"
             maxLength={18}
             value={phone}
-            onChange={(e) => setPhone(e.target.value)}
-            placeholder="Recipient Nigerian phone..."
-            className="w-full rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-4 py-3 pr-28 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-brand"
+            onChange={(e) => {
+              setPhone(e.target.value);
+              setPhoneHintError(null);
+            }}
+            placeholder="Enter destination phone number"
+            className="flex-1 bg-transparent text-sm focus:outline-none placeholder:text-slate-400"
           />
-          <div className="absolute right-3 top-1/2 -translate-y-1/2">
-            <NetworkPill network={detected} />
+        </div>
+        {phoneHintError && <p className="text-xs text-red-600 dark:text-red-400">{phoneHintError}</p>}
+      </div>
+
+      {/* 3. Select Package Type */}
+      {packageTabs.length > 0 && (
+        <div className="space-y-1">
+          <h3 className="text-sm font-bold">3. Select Package Type</h3>
+          <div className="flex overflow-x-auto border-b border-slate-200 dark:border-navy-outline gap-2 no-scrollbar">
+            {packageTabs.map((tab) => {
+              const active = activeTab.toLowerCase() === tab.toLowerCase();
+              return (
+                <button
+                  type="button"
+                  key={tab}
+                  onClick={() => setActiveTab(tab)}
+                  className={`shrink-0 px-3 py-3 text-sm whitespace-nowrap border-b-[3px] transition ${
+                    active
+                      ? 'border-emerald-500 text-emerald-500 font-bold'
+                      : 'border-transparent text-emerald-500/70 font-medium hover:text-emerald-500'
+                  }`}
+                >
+                  {tab}
+                </button>
+              );
+            })}
           </div>
         </div>
-
-        {categories.length > 1 && (
-          <div className="flex flex-wrap gap-2">
-            {categories.map((c) => (
-              <button
-                key={c}
-                onClick={() => setCategory(c)}
-                className={`px-3 py-1.5 rounded-full text-xs font-semibold ${
-                  category === c
-                    ? 'bg-brand text-white'
-                    : 'bg-slate-100 dark:bg-navy-card text-slate-600 dark:text-slate-300'
-                }`}
-              >
-                {c}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
+      )}
 
       {offlineNotice && !priceError && !isOffline && (
         <PriceErrorCard message={offlineNotice} onRetry={handleRefresh} isOffline />
@@ -445,46 +497,52 @@ export const DataView: React.FC<{
       ) : isOffline ? (
         <PriceErrorCard message={OFFLINE_MESSAGE} onRetry={handleRefresh} isOffline />
       ) : visible.length === 0 ? (
-        <PriceEmptyCard
-          message={
-            network.toLowerCase() === '9mobile' && category.toLowerCase() === 'daily'
-              ? 'No data plans available'
-              : `No data plans available for ${network}.`
-          }
-          onRetry={handleRefresh}
-        />
+        <PriceEmptyCard message="No data plans available" onRetry={handleRefresh} />
       ) : (
-        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {visible.map((plan) => (
-            <button
-              key={plan.id}
-              onClick={() => {
-                if (typeof navigator !== 'undefined' && !navigator.onLine) {
-                  setIsOffline(true);
-                  setOfflineNotice(OFFLINE_MESSAGE);
-                  return;
-                }
-                if (isValidNigerianPhone(phone)) {
+        <div className="space-y-3">
+          {visible.map((plan) => {
+            const validityText =
+              plan.validity.trim().replace(/^validity\s*:\s*/i, '') || 'Live plan';
+            return (
+              <button
+                type="button"
+                key={plan.id}
+                onClick={() => {
+                  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+                    setIsOffline(true);
+                    setOfflineNotice(OFFLINE_MESSAGE);
+                    return;
+                  }
+                  if (!isValidNigerianPhone(phone)) {
+                    setPhoneHintError('Enter a valid destination Nigerian phone number.');
+                    return;
+                  }
                   setOfflineNotice(null);
+                  setPhoneHintError(null);
                   setPendingPlan(plan);
-                }
-              }}
-              className="text-left rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline hover:border-brand p-4 flex items-center justify-between gap-3 transition"
-            >
-              <div className="flex items-center gap-3">
-                <ProviderBadge code={plan.network} size="md" />
-                <div>
-                  <div className="font-bold text-sm">
-                    {plan.network} {plan.sizeLabel}
-                  </div>
-                  <div className="text-xs text-slate-500">
-                    {plan.category} • {plan.validity}
+                }}
+                className="w-full text-left rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline hover:border-emerald-500 px-4 py-3.5 flex items-center justify-between gap-3 transition"
+              >
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <NetworkCircleLogo code={plan.network} size={44} />
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-bold text-sm truncate">{plan.sizeLabel}</span>
+                      <span className="rounded-md bg-slate-100 dark:bg-navy-card px-2 py-0.5 text-[10px] font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                        {plan.category}
+                      </span>
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400">
+                      Validity: {validityText}
+                    </div>
                   </div>
                 </div>
-              </div>
-              <div className="font-bold text-brand font-tabular">{formatNaira(plan.price)}</div>
-            </button>
-          ))}
+                <div className="font-bold text-emerald-500 font-tabular shrink-0">
+                  {formatNaira(plan.price)}
+                </div>
+              </button>
+            );
+          })}
         </div>
       )}
 
@@ -1334,11 +1392,26 @@ export const DevForumView: React.FC<{
 };
 
 export const SecurityView: React.FC<{
-  user: { fullName: string; email: string; phone: string; avatarUrl?: string };
+  user: {
+    fullName: string;
+    email: string;
+    phone: string;
+    avatarUrl?: string;
+    permAccountNumber?: string;
+    permBankName?: string;
+    permAccountName?: string;
+  };
   darkMode: boolean;
+  isCreatingPermanent?: boolean;
+  permanentError?: string | null;
+  isUploadingAvatar?: boolean;
+  avatarError?: string | null;
+  onBack?: () => void;
+  onCreatePermanent?: (nin?: string) => void;
   onToggleDark: () => void;
   onLockNow: () => void;
   onChangePin: (oldPin: string, newPin: string) => void;
+  onUploadAvatarFile: (file: File) => void;
   onUpdateAvatarUrl: (url: string) => void;
   onRemoveAvatar: () => void;
   onEmailUpdated: (email: string) => void;
@@ -1348,9 +1421,16 @@ export const SecurityView: React.FC<{
 }> = ({
   user,
   darkMode,
+  isCreatingPermanent = false,
+  permanentError = null,
+  isUploadingAvatar = false,
+  avatarError = null,
+  onBack,
+  onCreatePermanent,
   onToggleDark,
   onLockNow,
   onChangePin,
+  onUploadAvatarFile,
   onUpdateAvatarUrl,
   onRemoveAvatar,
   onEmailUpdated,
@@ -1359,11 +1439,17 @@ export const SecurityView: React.FC<{
   onToast,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [inlineNin, setInlineNin] = useState('');
+  const [avatarLoadFailed, setAvatarLoadFailed] = useState(false);
   const [avatarUrl, setAvatarUrl] = useState(
     user.avatarUrl && user.avatarUrl.startsWith('https://') ? user.avatarUrl : '',
   );
+  const detectedNet = useMemo(() => detectNetworkFromPhone(user.phone || ''), [user.phone]);
+  const hasPermAccount = Boolean(user.permAccountNumber && user.permAccountNumber !== '—');
+  const permBankLabel = user.permBankName || 'Dedicated Virtual Account';
 
   useEffect(() => {
+    setAvatarLoadFailed(false);
     setAvatarUrl(user.avatarUrl && user.avatarUrl.startsWith('https://') ? user.avatarUrl : '');
   }, [user.avatarUrl]);
 
@@ -1371,29 +1457,7 @@ export const SecurityView: React.FC<{
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      onToast('Please choose a valid image file.');
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        const maxDim = 256;
-        const ratio = Math.min(maxDim / img.width, maxDim / img.height, 1);
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(img.width * ratio));
-        canvas.height = Math.max(1, Math.round(img.height * ratio));
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return onToast('Could not process selected image.');
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
-        onUpdateAvatarUrl(dataUrl);
-      };
-      img.onerror = () => onToast('Could not load selected image.');
-      if (typeof reader.result === 'string') img.src = reader.result;
-    };
-    reader.readAsDataURL(file);
+    onUploadAvatarFile(file);
   };
   const [oldPin, setOldPin] = useState('');
   const [newPin, setNewPin] = useState('');
@@ -1536,67 +1600,204 @@ export const SecurityView: React.FC<{
   };
 
   return (
-    <div className="max-w-3xl space-y-6">
-      <h2 className="text-2xl font-bold">Profile &amp; Security</h2>
+    <div className="max-w-2xl mx-auto space-y-6">
+      <div className="flex items-center gap-3 pb-2 border-b border-slate-200 dark:border-navy-outline">
+        {onBack && (
+          <button
+            type="button"
+            onClick={onBack}
+            aria-label="Back"
+            className="w-10 h-10 -ml-2 rounded-full flex items-center justify-center hover:bg-slate-100 dark:hover:bg-navy-card transition"
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+        )}
+        <h2 className="text-xl sm:text-2xl font-bold">Profile &amp; Security</h2>
+      </div>
 
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/*"
+        accept="image/jpeg,image/png,image/webp"
         className="hidden"
         onChange={handleAvatarFile}
       />
 
-      <div className="rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-6 space-y-4">
-        <div className="flex flex-wrap items-center gap-4">
+      {/* Centered Avatar, Name, Email, Phone & Network Pill */}
+      <div className="flex flex-col items-center text-center pt-2 space-y-2">
+        <div className="relative w-28 h-28 flex items-center justify-center">
           <button
             type="button"
+            disabled={isUploadingAvatar}
             onClick={() => fileInputRef.current?.click()}
             title={user.avatarUrl ? 'Change profile picture' : 'Add profile picture'}
-            className="relative w-16 h-16 rounded-full bg-brand-light dark:bg-brand-dark/50 text-brand flex items-center justify-center font-bold text-xl overflow-hidden group shrink-0"
+            className="w-24 h-24 rounded-full bg-brand-light dark:bg-brand-dark/50 text-brand flex items-center justify-center font-bold text-3xl overflow-hidden border-[3px] border-white shadow-md disabled:opacity-70"
           >
-            {user.avatarUrl ? (
-              <img src={user.avatarUrl} alt={user.fullName} className="w-full h-full object-cover" />
+            {user.avatarUrl && !avatarLoadFailed ? (
+              <img
+                src={user.avatarUrl}
+                alt={user.fullName}
+                onError={() => setAvatarLoadFailed(true)}
+                className="w-full h-full object-cover"
+              />
             ) : (
-              user.fullName.charAt(0).toUpperCase()
+              user.fullName
+                .trim()
+                .split(/\s+/)
+                .slice(0, 2)
+                .map((p) => p.charAt(0).toUpperCase())
+                .join('') || 'DD'
             )}
-            <span className="absolute inset-0 bg-black/35 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white transition">
-              <Camera className="w-5 h-5" />
-            </span>
           </button>
-          <div className="flex-1 min-w-[200px]">
-            <div className="font-bold text-lg">{user.fullName}</div>
-            <div className="text-sm text-slate-500">{user.email}</div>
-            <div className="text-xs font-mono text-brand">{user.phone}</div>
-          </div>
           <button
-            onClick={onLockNow}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-navy-outline px-4 py-2 text-xs font-semibold"
+            type="button"
+            disabled={isUploadingAvatar}
+            onClick={() => fileInputRef.current?.click()}
+            aria-label={user.avatarUrl ? 'Change profile picture' : 'Add profile picture'}
+            className="absolute bottom-1 right-1 w-9 h-9 rounded-full bg-[#10B981] text-white flex items-center justify-center border-2 border-white dark:border-navy-bg shadow-md hover:brightness-110 disabled:opacity-70 transition"
           >
-            <Lock className="w-3.5 h-3.5" /> Lock App Now
+            {isUploadingAvatar ? (
+              <RefreshCw className="w-4 h-4 animate-spin" />
+            ) : (
+              <Camera className="w-4 h-4" />
+            )}
           </button>
         </div>
 
-        <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-200 dark:border-navy-outline">
+        {avatarError && (
+          <div className="text-xs font-medium text-red-500 max-w-xs">{avatarError}</div>
+        )}
+
+        <div className="font-bold text-2xl pt-1">{user.fullName}</div>
+        <div className="text-sm text-slate-500 dark:text-slate-400">{user.email}</div>
+
+        {user.phone && (
+          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1.5">
+            {detectedNet && <NetworkCircleLogo code={detectedNet} size={24} />}
+            <span className="font-bold text-base font-mono">{user.phone}</span>
+            {detectedNet && (
+              <span
+                style={{
+                  backgroundColor: networkAccentHex(detectedNet),
+                  color: detectedNet.toLowerCase() === 'mtn' ? '#1A1A1A' : '#FFFFFF',
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-bold shadow-sm"
+              >
+                <NetworkCircleLogo code={detectedNet} size={18} />
+                {detectedNet}
+              </span>
+            )}
+          </div>
+        )}
+
+        <div className="flex items-center justify-center gap-2 pt-2">
           <button
             type="button"
+            disabled={isUploadingAvatar}
             onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-brand hover:bg-brand-dark text-white px-4 py-2 text-xs font-semibold"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-brand/10 text-brand px-3.5 py-1.5 text-xs font-semibold hover:bg-brand/20 disabled:opacity-60 transition"
           >
-            <Camera className="w-3.5 h-3.5" />
-            {user.avatarUrl ? 'Change Photo' : 'Add Photo'}
+            {isUploadingAvatar ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Camera className="w-3.5 h-3.5" />}
+            {isUploadingAvatar ? 'Uploading...' : user.avatarUrl ? 'Change Photo' : 'Add Photo'}
           </button>
           {user.avatarUrl && (
             <button
               type="button"
+              disabled={isUploadingAvatar}
               onClick={onRemoveAvatar}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-red-300 dark:border-red-500/40 text-red-600 dark:text-red-400 px-4 py-2 text-xs font-semibold hover:bg-red-50 dark:hover:bg-red-950/30"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-red-300 dark:border-red-500/40 text-red-600 dark:text-red-400 px-3.5 py-1.5 text-xs font-semibold hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-60"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              Remove Photo
+              Remove
             </button>
           )}
         </div>
+        <div className="text-[11px] text-slate-400">JPG, PNG, or WEBP &bull; Max 2 MB</div>
+      </div>
+
+      {/* Dedicated Virtual Account Card */}
+      {hasPermAccount && (
+        <button
+          type="button"
+          onClick={() => {
+            navigator.clipboard?.writeText(user.permAccountNumber || '');
+            onToast('Account number copied');
+          }}
+          className="w-full text-left rounded-2xl bg-slate-100 dark:bg-navy-card border border-slate-200 dark:border-navy-outline p-4 space-y-1.5 hover:border-brand/40 transition"
+        >
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
+            <span>Dedicated Virtual Account</span>
+            <Copy className="w-3.5 h-3.5" />
+          </div>
+          <div className="text-base sm:text-lg font-bold">
+            {user.permAccountNumber} ({permBankLabel})
+          </div>
+          {user.permAccountName && (
+            <div className="text-sm font-medium text-[#10B981]">
+              Acct Name: {user.permAccountName}
+            </div>
+          )}
+        </button>
+      )}
+
+      {/* Permanent Funding Account (NIN) */}
+      <div className="space-y-2.5">
+        <h3 className="text-base sm:text-lg font-bold">Permanent Funding Account (NIN)</h3>
+        <p className="text-sm text-slate-500 dark:text-slate-400">
+          Verify your 11-digit National Identity Number (NIN) to create or manage your permanent dedicated funding account.
+        </p>
+        <div className="rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-4">
+          {hasPermAccount ? (
+            <div className="flex items-center gap-3.5">
+              <div className="w-11 h-11 rounded-full bg-[#10B981]/15 flex items-center justify-center shrink-0">
+                <CheckCircle2 className="w-6 h-6 text-[#10B981]" />
+              </div>
+              <div className="min-w-0">
+                <div className="font-bold text-base">Permanent Dedicated Account</div>
+                <div className="text-sm font-medium text-[#10B981]">
+                  Dedicated Virtual Account &bull; Active
+                </div>
+              </div>
+            </div>
+          ) : (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (inlineNin.length === 11 && onCreatePermanent) {
+                  onCreatePermanent(inlineNin);
+                }
+              }}
+              className="space-y-3"
+            >
+              <input
+                value={inlineNin}
+                onChange={(e) => setInlineNin(e.target.value.replace(/\D/g, '').slice(0, 11))}
+                placeholder="Enter 11-digit NIN"
+                inputMode="numeric"
+                className="w-full rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-4 py-2.5 text-sm font-mono"
+              />
+              <button
+                type="submit"
+                disabled={isCreatingPermanent || inlineNin.length !== 11}
+                className="w-full rounded-xl bg-[#10B981] hover:brightness-110 disabled:opacity-50 text-white py-2.5 text-sm font-semibold transition"
+              >
+                {isCreatingPermanent ? 'Creating Account...' : 'Create Permanent Account'}
+              </button>
+              {permanentError && (
+                <div className="text-xs text-red-500">{permanentError}</div>
+              )}
+            </form>
+          )}
+        </div>
+      </div>
+
+      <div className="flex justify-end">
+        <button
+          onClick={onLockNow}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-navy-outline px-4 py-2 text-xs font-semibold"
+        >
+          <Lock className="w-3.5 h-3.5" /> Lock App Now
+        </button>
       </div>
 
       <form

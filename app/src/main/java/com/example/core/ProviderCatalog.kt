@@ -115,7 +115,6 @@ object ProviderCatalog {
         BankAppInfo("PalmPay", "com.transsnet.palmpay", "PP", Color(0xFF6B21A8), "https://play.google.com/store/apps/details?id=com.transsnet.palmpay", R.drawable.ic_bank_palmpay),
         BankAppInfo("Kuda", "com.kudabank.app", "KD", Color(0xFF40196D), "https://play.google.com/store/apps/details?id=com.kudabank.app", R.drawable.ic_bank_kuda),
         BankAppInfo("Moniepoint", "com.moniepoint.personal", "MP", Color(0xFF0369A1), "https://play.google.com/store/apps/details?id=com.moniepoint.personal", R.drawable.ic_bank_moniepoint),
-        BankAppInfo("Moniepoint Biz", "com.teamapt.moniepoint.business", "MB", Color(0xFF0284C7), "https://play.google.com/store/apps/details?id=com.teamapt.moniepoint.business", R.drawable.ic_bank_moniepoint),
         BankAppInfo("GTWorld", "com.gtbank.gtworldv1", "GT", Color(0xFFD9480F), "https://play.google.com/store/apps/details?id=com.gtbank.gtworldv1", R.drawable.ic_bank_gtworld),
         BankAppInfo("Zenith", "com.zenithbank.eazymoney", "ZB", Color(0xFFC92A2A), "https://play.google.com/store/apps/details?id=com.zenithbank.eazymoney", R.drawable.ic_bank_zenith),
         BankAppInfo("Access", "com.accessbank.nextgen", "AC", Color(0xFFF59E0B), "https://play.google.com/store/apps/details?id=com.accessbank.nextgen", R.drawable.ic_bank_access),
@@ -195,15 +194,82 @@ object ProviderCatalog {
     }
 
     fun inferDataCategory(serviceId: String, rawCategory: String?): String {
-        if (!rawCategory.isNullOrBlank()) return rawCategory.trim()
-        val s = serviceId.lowercase()
+        val cat = rawCategory?.trim().orEmpty()
+        val combined = "$cat $serviceId".lowercase()
         return when {
-            s.contains("sme") -> "SME"
-            s.contains("cg") || s.contains("corporate") -> "Corporate"
-            s.contains("gift") -> "Gifting"
-            s.contains("awoof") -> "Awoof"
-            else -> "Data"
+            combined.contains("sme") -> "SME Data"
+            combined.contains("corporate") || Regex("""\bcg\b|[_-]cg|\bc\.g\b""").containsMatchIn(combined) -> "Corporate"
+            combined.contains("gift") || combined.contains("direct") -> "Gifting"
+            cat.lowercase().contains("daily/weekly") || cat.lowercase().contains("daily & weekly") -> "Daily/Weekly"
+            cat.lowercase() == "daily" -> "Daily"
+            cat.lowercase() == "weekly" -> "Weekly"
+            cat.lowercase().contains("month") -> "Monthly"
+            cat.isNotBlank() -> cat
+            else -> "Gifting"
         }
+    }
+
+    private fun isMonthlyValidity(validity: String): Boolean {
+        val v = validity.trim().lowercase()
+        if (v.isBlank()) return false
+        if (v.contains("month") || v.contains("year") || v.contains("365")) return true
+        val daysMatch = Regex("""(\d+)\s*day""").find(v)
+        val days = daysMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
+        return days != null && days >= 28
+    }
+
+    private fun isDailyOrWeeklyValidity(validity: String): Boolean {
+        val v = validity.trim().lowercase()
+        if (v.isBlank()) return false
+        if (v.contains("month") || v.contains("year") || v.contains("365")) return false
+        if (v.contains("week") || v.contains("24 hr") || v.contains("48 hr") || v.contains("hr")) return true
+        val daysMatch = Regex("""(\d+)\s*day""").find(v)
+        val days = daysMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
+        return days != null && days in 1..21
+    }
+
+    fun dataPackageTabsFor(network: String, plans: List<DataPlan>): List<String> {
+        val is9mobile = network.equals("9mobile", ignoreCase = true)
+        val tabs = if (is9mobile) {
+            mutableListOf("SME Data", "Corporate", "Gifting", "Monthly", "Daily")
+        } else {
+            mutableListOf("SME Data", "Corporate", "Gifting", "Monthly", "Daily/Weekly")
+        }
+        plans.map { it.category.trim() }.filter { it.isNotBlank() }.distinct().forEach { cat ->
+            val covered = tabs.any { it.equals(cat, true) } ||
+                (cat.equals("SME", true)) ||
+                (cat.equals("CG", true) || cat.equals("Corporate Gifting", true)) ||
+                (cat.equals("Direct", true)) ||
+                (!is9mobile && (cat.equals("Daily", true) || cat.equals("Weekly", true)))
+            if (!covered) tabs.add(cat)
+        }
+        return tabs
+    }
+
+    fun filterDataPlansByTab(network: String, tab: String, plans: List<DataPlan>): List<DataPlan> {
+        val t = tab.trim().lowercase()
+        val is9mobile = network.equals("9mobile", ignoreCase = true)
+        return plans.filter { plan ->
+            val cat = plan.category.trim().lowercase()
+            when (t) {
+                "sme data", "sme" -> cat == "sme data" || cat == "sme" || cat.contains("sme")
+                "corporate" -> cat == "corporate" || cat == "cg" || cat.contains("corporate")
+                "gifting" -> cat == "gifting" || cat == "direct" || cat.contains("gift")
+                "monthly" -> cat == "monthly" || isMonthlyValidity(plan.validity)
+                "daily/weekly" -> cat == "daily/weekly" || cat == "daily" || cat == "weekly" || isDailyOrWeeklyValidity(plan.validity)
+                // 9mobile Daily stays strictly matched to explicit Daily rows so missing rows show "No data plans available".
+                "daily" -> if (is9mobile) cat == "daily" else (cat == "daily" || isDailyOrWeeklyValidity(plan.validity))
+                else -> cat == t
+            }
+        }
+    }
+
+    fun networkAccentColor(code: String): Color = when (code.trim().lowercase()) {
+        "mtn" -> TelecomMtn
+        "airtel" -> TelecomAirtel
+        "glo" -> TelecomGlo
+        "9mobile" -> Telecom9Mobile
+        else -> BrandPrimary
     }
 
     fun badgeFor(code: String): ProviderBadgeInfo {

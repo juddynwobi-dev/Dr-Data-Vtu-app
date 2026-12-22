@@ -44,13 +44,21 @@ import {
   SUPPORT_INFO,
 } from './lib/phone';
 import {
+  checkEmailRegistered,
   clearSessionTokens,
   EDGE_FUNCTIONS,
+  EMAIL_ALREADY_REGISTERED_MSG,
+  EMAIL_NOT_REGISTERED_MSG,
   gw,
+  isAlreadyRegisteredError,
+  isNotRegisteredError,
   OFFLINE_MESSAGE,
   parseApiKeyResponse,
   parseVirtualAccountResponse,
+  removeAvatar,
+  saveAvatarUrl,
   setSessionTokens,
+  uploadAvatar,
   type GatewayAuthResponse,
   type GatewayUser,
 } from './lib/gateway';
@@ -87,6 +95,7 @@ interface UserState {
   cashbackBalance: number;
   permAccountNumber: string;
   permBankName: string;
+  permAccountName?: string;
 }
 
 export function App() {
@@ -114,6 +123,7 @@ export function App() {
   const [otpNonce, setOtpNonce] = useState(0);
   const [otpLoading, setOtpLoading] = useState(false);
   const [otpError, setOtpError] = useState<string | null>(null);
+  const [authEmailError, setAuthEmailError] = useState<string | null>(null);
   const [otpInfo, setOtpInfo] = useState<string | null>(null);
   const [recoveryAccessToken, setRecoveryAccessToken] = useState<string | null>(null);
   const [recoveryRefreshToken, setRecoveryRefreshToken] = useState<string | null>(null);
@@ -145,18 +155,39 @@ export function App() {
   const [permanentError, setPermanentError] = useState<string | null>(null);
   const [isCreatingDynamic, setIsCreatingDynamic] = useState(false);
   const [dynamicError, setDynamicError] = useState<string | null>(null);
+  const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
+  const [avatarError, setAvatarError] = useState<string | null>(null);
   const [apiKey, setApiKey] = useState('');
   const [webhookUrl, setWebhookUrl] = useState('');
   const [dailyCalls, setDailyCalls] = useState(0);
   const [topics, setTopics] = useState<ForumTopic[]>(DEFAULT_FORUM_TOPICS);
   const [activeReceipt, setActiveReceipt] = useState<TransactionRecord | null>(null);
-  const [profileModalOpen, setProfileModalOpen] = useState(false);
-  const [quickAvatarUrl, setQuickAvatarUrl] = useState('');
+  const [headerAvatarFailed, setHeaderAvatarFailed] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
   }, [darkMode]);
+
+  useEffect(() => {
+    setHeaderAvatarFailed(false);
+  }, [user?.avatarUrl]);
+
+  useEffect(() => {
+    if (stage !== 'app' || !user?.id) return;
+    let cancelled = false;
+    (async () => {
+      const res = await gw<Array<{ avatar_url?: string | null }>>('/rest/v1/profiles', {
+        query: { select: 'avatar_url', id: `eq.${user.id}` },
+      });
+      if (cancelled || !res.ok || !Array.isArray(res.data) || res.data.length === 0) return;
+      const remoteUrl = res.data[0]?.avatar_url?.trim() || undefined;
+      setUser((prev) => (prev && prev.avatarUrl !== remoteUrl ? { ...prev, avatarUrl: remoteUrl } : prev));
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [stage, user?.id]);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -174,19 +205,12 @@ export function App() {
       resolvedEmail.split('@')[0] ||
       'Dr Data User';
     const resolvedPhone = u?.user_metadata?.phone || fallbackPhone;
-    const savedAvatar = (() => {
-      try {
-        return localStorage.getItem(`drdata_avatar_${resolvedEmail.toLowerCase()}`) || undefined;
-      } catch {
-        return undefined;
-      }
-    })();
     setUser({
       id: u?.id,
       fullName: resolvedName,
       email: resolvedEmail,
       phone: resolvedPhone,
-      avatarUrl: savedAvatar,
+      avatarUrl: undefined,
       walletBalance: 0,
       cashbackBalance: 0,
       permAccountNumber: '—',
@@ -198,23 +222,36 @@ export function App() {
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setOtpError(null);
+    setAuthEmailError(null);
     setOtpInfo(null);
 
     if (authMode === 'forgot') {
-      const cleanEmail = email.trim();
+      const cleanEmail = email.trim().toLowerCase();
       if (!cleanEmail.includes('@')) return showToast('Enter a valid email address.');
       setAuthLoading(true);
+      const exists = await checkEmailRegistered(cleanEmail);
+      if (exists === false) {
+        setAuthLoading(false);
+        setAuthEmailError(EMAIL_NOT_REGISTERED_MSG);
+        setOtpError(EMAIL_NOT_REGISTERED_MSG);
+        return showToast(EMAIL_NOT_REGISTERED_MSG);
+      }
       const res = await gw('/auth/v1/recover', {
         method: 'POST',
         body: { email: cleanEmail },
         accessToken: '',
       });
-      if (res.status === 0 && res.error) {
-        setAuthLoading(false);
-        return showToast(res.error);
-      }
       setAuthLoading(false);
-      // Always show the same neutral confirmation regardless of response.
+      if (!res.ok) {
+        const msg = isNotRegisteredError(res.rawText)
+          ? EMAIL_NOT_REGISTERED_MSG
+          : res.error ?? 'Could not send password reset code. Please try again.';
+        if (msg === EMAIL_NOT_REGISTERED_MSG) {
+          setAuthEmailError(msg);
+        }
+        setOtpError(msg);
+        return showToast(msg);
+      }
       setOtpEmail(cleanEmail);
       setOtpNonce((n) => n + 1);
       setOtpInfo('If that email exists, we sent a code');
@@ -267,17 +304,37 @@ export function App() {
     setAuthLoading(true);
 
     if (authMode === 'signup') {
+      const cleanSignupEmail = cleanEmail.toLowerCase();
+      const exists = await checkEmailRegistered(cleanSignupEmail);
+      if (exists === true) {
+        setAuthLoading(false);
+        setAuthEmailError(EMAIL_ALREADY_REGISTERED_MSG);
+        return showToast(EMAIL_ALREADY_REGISTERED_MSG);
+      }
       const res = await gw<GatewayAuthResponse>('/auth/v1/signup', {
         method: 'POST',
         body: {
-          email: cleanEmail,
+          email: cleanSignupEmail,
           password,
           data: { fullname: name.trim(), full_name: name.trim(), phone: normPhone },
         },
         accessToken: '',
       });
       setAuthLoading(false);
-      if (!res.ok) return showToast(res.error ?? 'Sign up failed.');
+      if (!res.ok) {
+        const msg = isAlreadyRegisteredError(res.rawText)
+          ? EMAIL_ALREADY_REGISTERED_MSG
+          : res.error ?? 'Sign up failed.';
+        if (msg === EMAIL_ALREADY_REGISTERED_MSG) {
+          setAuthEmailError(msg);
+        }
+        return showToast(msg);
+      }
+      const identities = res.data?.user?.identities ?? res.data?.identities;
+      if (Array.isArray(identities) && identities.length === 0) {
+        setAuthEmailError(EMAIL_ALREADY_REGISTERED_MSG);
+        return showToast(EMAIL_ALREADY_REGISTERED_MSG);
+      }
 
       if (res.data?.access_token) {
         const otpRes = await gw('/auth/v1/otp', {
@@ -444,12 +501,12 @@ export function App() {
     setOtpError(null);
     const res = await gw('/auth/v1/recover', {
       method: 'POST',
-      body: { email: otpEmail },
+      body: { email: otpEmail.trim().toLowerCase() },
       accessToken: '',
     });
     setOtpLoading(false);
-    if (res.status === 0 && res.error) {
-      return setOtpError(res.error);
+    if (!res.ok) {
+      return setOtpError(res.error ?? 'Could not resend password reset code. Please try again.');
     }
     setOtpNonce((n) => n + 1);
     setOtpInfo('If that email exists, we sent a code');
@@ -608,7 +665,12 @@ export function App() {
     }
     const parsed = parseVirtualAccountResponse(res.data, `Dr Data / ${user.fullName}`, false);
     if (parsed.accountNumber) {
-      setUser({ ...user, permAccountNumber: parsed.accountNumber, permBankName: parsed.bankName });
+      setUser({
+        ...user,
+        permAccountNumber: parsed.accountNumber,
+        permBankName: parsed.bankName,
+        permAccountName: parsed.accountName,
+      });
       setIsCreatingPermanent(false);
       setPermanentError(null);
       showToast(`Permanent account created: ${parsed.accountNumber}`);
@@ -860,13 +922,25 @@ export function App() {
                 className="w-full rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-4 py-3 text-sm"
               />
             )}
-            <input
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="Email address"
-              className="w-full rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-4 py-3 text-sm"
-            />
+            <div>
+              <input
+                type="email"
+                value={email}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  if (authEmailError) setAuthEmailError(null);
+                }}
+                placeholder="Email address"
+                className={`w-full rounded-xl border bg-transparent px-4 py-3 text-sm ${
+                  authEmailError && (authMode === 'signup' || authMode === 'forgot')
+                    ? 'border-red-500'
+                    : 'border-slate-300 dark:border-navy-outline'
+                }`}
+              />
+              {authEmailError && (authMode === 'signup' || authMode === 'forgot') && (
+                <p className="text-xs font-medium text-red-500 mt-1">{authEmailError}</p>
+              )}
+            </div>
             {authMode === 'signup' && (
               <div className="relative">
                 <input
@@ -943,7 +1017,10 @@ export function App() {
                 <span className="text-slate-500 dark:text-slate-400">Don&apos;t have an account?</span>
                 <button
                   type="button"
-                  onClick={() => setAuthMode('signup')}
+                  onClick={() => {
+                    setAuthEmailError(null);
+                    setAuthMode('signup');
+                  }}
                   className="text-brand font-bold hover:underline"
                 >
                   Create account
@@ -954,7 +1031,10 @@ export function App() {
                 <span className="text-slate-500 dark:text-slate-400">Already have an account?</span>
                 <button
                   type="button"
-                  onClick={() => setAuthMode('login')}
+                  onClick={() => {
+                    setAuthEmailError(null);
+                    setAuthMode('login');
+                  }}
                   className="text-brand font-bold hover:underline"
                 >
                   Sign in
@@ -1108,19 +1188,26 @@ export function App() {
             </button>
             {user && (
               <button
-                onClick={() => {
-                  setQuickAvatarUrl(user.avatarUrl?.startsWith('https://') ? user.avatarUrl : '');
-                  setProfileModalOpen(true);
-                }}
+                onClick={() => setPage('security')}
                 title="Profile & Security"
                 aria-label="Open profile and security"
                 className="relative w-9 h-9 rounded-full bg-brand-light dark:bg-brand-dark/50 text-brand flex items-center justify-center font-bold text-xs overflow-visible border border-slate-200 dark:border-navy-outline shrink-0"
               >
                 <span className="w-full h-full rounded-full overflow-hidden flex items-center justify-center">
-                  {user.avatarUrl ? (
-                    <img src={user.avatarUrl} alt={user.fullName} className="w-full h-full object-cover" />
+                  {user.avatarUrl && !headerAvatarFailed ? (
+                    <img
+                      src={user.avatarUrl}
+                      alt={user.fullName}
+                      onError={() => setHeaderAvatarFailed(true)}
+                      className="w-full h-full object-cover"
+                    />
                   ) : (
-                    user.fullName.charAt(0).toUpperCase()
+                    user.fullName
+                      .trim()
+                      .split(/\s+/)
+                      .slice(0, 2)
+                      .map((p) => p.charAt(0).toUpperCase())
+                      .join('') || 'DD'
                   )}
                 </span>
                 <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-brand text-white flex items-center justify-center border border-white dark:border-navy-surface">
@@ -1435,6 +1522,12 @@ export function App() {
             <SecurityView
               user={user}
               darkMode={darkMode}
+              isCreatingPermanent={isCreatingPermanent}
+              permanentError={permanentError}
+              isUploadingAvatar={isUploadingAvatar}
+              avatarError={avatarError}
+              onBack={() => setPage('home')}
+              onCreatePermanent={handleCreatePermanentAccount}
               onToggleDark={() => setDarkMode(!darkMode)}
               onLockNow={() => setLocked(true)}
               onChangePin={(oldP, newP) => {
@@ -1444,27 +1537,57 @@ export function App() {
                 setPinHash(newP);
                 showToast('Transaction PIN updated');
               }}
-              onUpdateAvatarUrl={(url) => {
-                const isData = url.startsWith('data:image/');
-                if (!isData && !url.startsWith('https://')) {
-                  return showToast('Choose an image file or enter an https:// URL.');
+              onUploadAvatarFile={async (file) => {
+                if (!user.id) {
+                  const msg = 'Please sign in again to upload a profile picture.';
+                  setAvatarError(msg);
+                  return showToast(msg);
                 }
                 const hadAvatar = Boolean(user.avatarUrl);
-                try {
-                  localStorage.setItem(`drdata_avatar_${user.email.toLowerCase()}`, url);
-                } catch {
-                  // Ignore storage quota errors
+                setIsUploadingAvatar(true);
+                setAvatarError(null);
+                const res = await uploadAvatar(user.id, file);
+                setIsUploadingAvatar(false);
+                if (!res.ok) {
+                  setAvatarError(res.error);
+                  return showToast(res.error);
                 }
-                setUser({ ...user, avatarUrl: url });
+                setUser((prev) => (prev ? { ...prev, avatarUrl: res.url } : prev));
                 showToast(hadAvatar ? 'Profile picture updated' : 'Profile picture added');
               }}
-              onRemoveAvatar={() => {
-                try {
-                  localStorage.removeItem(`drdata_avatar_${user.email.toLowerCase()}`);
-                } catch {
-                  // Ignore storage errors
+              onUpdateAvatarUrl={async (url) => {
+                const clean = url.trim();
+                if (!clean.startsWith('https://')) {
+                  const msg = 'Enter an https:// image URL.';
+                  setAvatarError(msg);
+                  return showToast(msg);
                 }
-                setUser({ ...user, avatarUrl: undefined });
+                if (!user.id) return showToast('Please sign in again to update your profile picture.');
+                const hadAvatar = Boolean(user.avatarUrl);
+                setIsUploadingAvatar(true);
+                setAvatarError(null);
+                const res = await saveAvatarUrl(user.id, clean);
+                setIsUploadingAvatar(false);
+                if (!res.ok) {
+                  const msg = res.error ?? 'Could not save profile picture.';
+                  setAvatarError(msg);
+                  return showToast(msg);
+                }
+                setUser((prev) => (prev ? { ...prev, avatarUrl: clean } : prev));
+                showToast(hadAvatar ? 'Profile picture updated' : 'Profile picture added');
+              }}
+              onRemoveAvatar={async () => {
+                if (!user.id) return showToast('Please sign in again to remove your profile picture.');
+                setIsUploadingAvatar(true);
+                setAvatarError(null);
+                const res = await removeAvatar(user.id);
+                setIsUploadingAvatar(false);
+                if (!res.ok) {
+                  const msg = res.error ?? 'Could not remove profile picture.';
+                  setAvatarError(msg);
+                  return showToast(msg);
+                }
+                setUser((prev) => (prev ? { ...prev, avatarUrl: undefined } : prev));
                 showToast('Profile picture removed');
               }}
               onEmailUpdated={(confirmedEmail) => {
@@ -1477,11 +1600,6 @@ export function App() {
                   skipOfflineCheck: true,
                 });
                 if (!res.ok) return showToast(res.error ?? 'Could not delete account.');
-                try {
-                  localStorage.removeItem(`drdata_avatar_${user.email.toLowerCase()}`);
-                } catch {
-                  // Ignore storage errors
-                }
                 clearSessionTokens();
                 setRecoveryAccessToken(null);
                 setRecoveryRefreshToken(null);
@@ -1508,197 +1626,6 @@ export function App() {
           {SUPPORT_INFO.footer}
         </footer>
       </div>
-
-      {/* Profile & Security Quick Modal */}
-      {profileModalOpen && user && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-end sm:items-center justify-center p-4"
-          onClick={() => setProfileModalOpen(false)}
-        >
-          <div
-            className="w-full max-w-md rounded-3xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-5 space-y-4 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-16 h-16 rounded-full bg-brand-light dark:bg-brand-dark/50 text-brand flex items-center justify-center font-bold text-xl overflow-hidden border-2 border-brand/30 shrink-0">
-                  {user.avatarUrl ? (
-                    <img src={user.avatarUrl} alt={user.fullName} className="w-full h-full object-cover" />
-                  ) : (
-                    user.fullName.charAt(0).toUpperCase()
-                  )}
-                </div>
-                <div className="min-w-0">
-                  <div className="font-bold text-base truncate">{user.fullName}</div>
-                  <div className="text-xs text-slate-500 dark:text-slate-400 truncate">{user.email}</div>
-                  {user.phone && <div className="text-xs text-brand mt-0.5">{user.phone}</div>}
-                </div>
-              </div>
-              <button
-                onClick={() => setProfileModalOpen(false)}
-                className="p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-navy-card"
-                aria-label="Close profile dialog"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="space-y-2">
-              <div className="flex gap-2">
-                <label className="flex-1 cursor-pointer rounded-xl bg-brand hover:bg-brand-dark text-white py-2.5 px-3 text-xs font-semibold flex items-center justify-center gap-1.5 transition">
-                  <Camera className="w-3.5 h-3.5" />
-                  {user.avatarUrl ? 'Change Photo' : 'Add Photo'}
-                  <input
-                    type="file"
-                    accept="image/*"
-                    className="hidden"
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      e.target.value = '';
-                      if (!file) return;
-                      const reader = new FileReader();
-                      reader.onload = () => {
-                        const img = new Image();
-                        img.onload = () => {
-                          const canvas = document.createElement('canvas');
-                          const maxDim = 512;
-                          const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-                          canvas.width = Math.max(1, Math.round(img.width * scale));
-                          canvas.height = Math.max(1, Math.round(img.height * scale));
-                          const ctx = canvas.getContext('2d');
-                          ctx?.drawImage(img, 0, 0, canvas.width, canvas.height);
-                          const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
-                          const had = Boolean(user.avatarUrl);
-                          try {
-                            localStorage.setItem(`drdata_avatar_${user.email.toLowerCase()}`, dataUrl);
-                          } catch {
-                            // Ignore quota errors
-                          }
-                          setUser({ ...user, avatarUrl: dataUrl });
-                          showToast(had ? 'Profile picture updated' : 'Profile picture added');
-                        };
-                        img.src = String(reader.result);
-                      };
-                      reader.readAsDataURL(file);
-                    }}
-                  />
-                </label>
-                {user.avatarUrl && (
-                  <button
-                    onClick={() => {
-                      try {
-                        localStorage.removeItem(`drdata_avatar_${user.email.toLowerCase()}`);
-                      } catch {
-                        // Ignore storage errors
-                      }
-                      setUser({ ...user, avatarUrl: undefined });
-                      setQuickAvatarUrl('');
-                      showToast('Profile picture removed');
-                    }}
-                    className="rounded-xl border border-red-300 dark:border-red-500/40 text-red-600 dark:text-red-400 px-3 py-2.5 text-xs font-semibold flex items-center gap-1"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    Remove
-                  </button>
-                )}
-              </div>
-              <div className="flex gap-2">
-                <input
-                  value={quickAvatarUrl}
-                  onChange={(e) => setQuickAvatarUrl(e.target.value)}
-                  placeholder="Or paste https:// image URL"
-                  className="flex-1 rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-3 py-2 text-xs"
-                />
-                <button
-                  disabled={!quickAvatarUrl.trim().startsWith('https://')}
-                  onClick={() => {
-                    const url = quickAvatarUrl.trim();
-                    const had = Boolean(user.avatarUrl);
-                    try {
-                      localStorage.setItem(`drdata_avatar_${user.email.toLowerCase()}`, url);
-                    } catch {
-                      // Ignore quota errors
-                    }
-                    setUser({ ...user, avatarUrl: url });
-                    showToast(had ? 'Profile picture updated' : 'Profile picture added');
-                  }}
-                  className="rounded-xl border border-brand/40 text-brand disabled:opacity-40 px-3 py-2 text-xs font-semibold"
-                >
-                  Save
-                </button>
-              </div>
-            </div>
-
-            <div className="border-t border-slate-200 dark:border-navy-outline pt-3 space-y-2.5">
-              <div className="flex items-center gap-1.5 text-xs font-bold">
-                <Shield className="w-4 h-4 text-brand" />
-                Security Overview
-              </div>
-              <div className="grid grid-cols-3 gap-2 text-[11px]">
-                <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-2">
-                  <div className="flex items-center gap-1 text-slate-500 dark:text-slate-300">
-                    <CheckCircle2 className="w-3 h-3 text-emerald-500" />
-                    PIN
-                  </div>
-                  <div className="font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
-                    {pinHash ? 'Active' : 'Not set'}
-                  </div>
-                </div>
-                <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-2">
-                  <div className="flex items-center gap-1 text-slate-500 dark:text-slate-300">
-                    <CheckCircle2 className="w-3 h-3 text-emerald-500" />
-                    Email OTP
-                  </div>
-                  <div className="font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">Enabled</div>
-                </div>
-                <div className="rounded-xl bg-slate-500/10 border border-slate-500/20 p-2">
-                  <div className="text-slate-500 dark:text-slate-300">Account</div>
-                  <div className="font-bold mt-0.5">Protected</div>
-                </div>
-              </div>
-              <div className="flex gap-2">
-                <button
-                  onClick={() => {
-                    setProfileModalOpen(false);
-                    setLocked(true);
-                  }}
-                  className="flex-1 rounded-xl border border-slate-300 dark:border-navy-outline py-2.5 text-xs font-semibold flex items-center justify-center gap-1.5"
-                >
-                  <Lock className="w-3.5 h-3.5" />
-                  Lock Now
-                </button>
-                <button
-                  onClick={() => {
-                    setProfileModalOpen(false);
-                    setPage('security');
-                  }}
-                  className="flex-1 rounded-xl bg-brand hover:bg-brand-dark text-white py-2.5 text-xs font-semibold flex items-center justify-center gap-1.5"
-                >
-                  <Shield className="w-3.5 h-3.5" />
-                  All Security
-                </button>
-              </div>
-              <button
-                onClick={async () => {
-                  setProfileModalOpen(false);
-                  await gw('/auth/v1/logout', { method: 'POST', skipRefresh: true });
-                  clearSessionTokens();
-                  setRecoveryAccessToken(null);
-                  setRecoveryRefreshToken(null);
-                  setPendingSignIn(null);
-                  setUser(null);
-                  setAuthMode('login');
-                  setStage('auth');
-                }}
-                className="w-full py-2 text-xs font-semibold text-red-600 dark:text-red-400 flex items-center justify-center gap-1.5"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                Sign Out
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* App Lock Overlay */}
       {locked && (

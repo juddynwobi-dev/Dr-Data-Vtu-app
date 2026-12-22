@@ -37,6 +37,7 @@ export interface GwOptions {
   accessToken?: string;
   rawBody?: BodyInit;
   contentType?: string;
+  extraHeaders?: Record<string, string>;
   skipRefresh?: boolean;
   /** Skip the offline network banner check (used exclusively for Delete Account). */
   skipOfflineCheck?: boolean;
@@ -179,6 +180,11 @@ export async function gw<T = unknown>(
   if (options.prefer) {
     headers['Prefer'] = options.prefer;
   }
+  if (options.extraHeaders) {
+    for (const [k, v] of Object.entries(options.extraHeaders)) {
+      if (k && v) headers[k] = v;
+    }
+  }
 
   let fetchBody: BodyInit | undefined;
   if (options.rawBody !== undefined) {
@@ -264,6 +270,7 @@ export interface GatewayUser {
     full_name?: string;
     phone?: string;
   };
+  identities?: unknown[];
   msg?: string;
   message?: string;
 }
@@ -274,6 +281,7 @@ export interface GatewayAuthResponse {
   user?: GatewayUser;
   id?: string;
   email?: string;
+  identities?: unknown[];
   msg?: string;
   message?: string;
 }
@@ -387,3 +395,181 @@ export function parseApiKeyResponse(rawData: unknown, rawText = ''): string | nu
   const match = rawText.match(/(drd|sk|pk)_[a-zA-Z0-9_-]{8,}/);
   return match ? match[0] : null;
 }
+
+export const AVATARS_BUCKET = 'avatars';
+export const AVATAR_MAX_BYTES = 2 * 1024 * 1024; // 2 MB
+const PUBLIC_STORAGE_BASE = 'https://ogqvphevsfqquevqzvga.supabase.co/storage/v1/object/public';
+
+export interface AvatarUploadSpec {
+  ext: 'jpg' | 'png' | 'webp';
+  contentType: 'image/jpeg' | 'image/png' | 'image/webp';
+}
+
+function detectImageTypeFromMagic(bytes: Uint8Array): AvatarUploadSpec | null {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return { ext: 'jpg', contentType: 'image/jpeg' };
+  }
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return { ext: 'png', contentType: 'image/png' };
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 && // R
+    bytes[1] === 0x49 && // I
+    bytes[2] === 0x46 && // F
+    bytes[3] === 0x46 && // F
+    bytes[8] === 0x57 && // W
+    bytes[9] === 0x45 && // E
+    bytes[10] === 0x42 && // B
+    bytes[11] === 0x50 // P
+  ) {
+    return { ext: 'webp', contentType: 'image/webp' };
+  }
+  return null;
+}
+
+export async function validateAvatarFile(
+  file: File,
+): Promise<{ ok: true; spec: AvatarUploadSpec; bytes: Uint8Array } | { ok: false; error: string }> {
+  const mime = (file.type || '').trim().toLowerCase();
+  if (mime && !['image/jpeg', 'image/jpg', 'image/png', 'image/webp'].includes(mime)) {
+    return { ok: false, error: 'Please choose a JPG, PNG, or WEBP image.' };
+  }
+  if (file.size <= 0) {
+    return { ok: false, error: 'Could not read the selected image. Please try another file.' };
+  }
+  if (file.size > AVATAR_MAX_BYTES) {
+    return { ok: false, error: 'Image is too large. Please choose a photo under 2 MB.' };
+  }
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const spec = detectImageTypeFromMagic(bytes);
+  if (!spec) {
+    return { ok: false, error: 'Please choose a JPG, PNG, or WEBP image.' };
+  }
+  return { ok: true, spec, bytes };
+}
+
+export async function saveAvatarUrl(
+  userId: string,
+  url: string | null,
+): Promise<{ ok: boolean; error: string | null }> {
+  if (!userId) return { ok: false, error: 'Please sign in to update your profile picture.' };
+  const res = await gw<Array<{ id?: string; avatar_url?: string | null }>>('/rest/v1/profiles', {
+    method: 'PATCH',
+    query: { id: `eq.${userId}` },
+    prefer: 'return=representation',
+    body: { avatar_url: url },
+  });
+  if (!res.ok) {
+    return { ok: false, error: res.error ?? 'Could not save profile picture.' };
+  }
+  if (Array.isArray(res.data) && res.data.length === 0) {
+    return { ok: false, error: 'Profile record could not be updated. Please contact support.' };
+  }
+  return { ok: true, error: null };
+}
+
+export async function uploadAvatar(
+  userId: string,
+  file: File,
+): Promise<{ ok: true; url: string } | { ok: false; error: string }> {
+  if (!userId) return { ok: false, error: 'Please sign in to upload a profile picture.' };
+  if (isOffline()) return { ok: false, error: OFFLINE_MESSAGE };
+
+  const validation = await validateAvatarFile(file);
+  if (!validation.ok) return validation;
+
+  const { spec, bytes } = validation;
+  const objectPath = `${userId}/avatar.${spec.ext}`;
+  const uploadRes = await gw(`/storage/v1/object/${AVATARS_BUCKET}/${objectPath}`, {
+    method: 'POST',
+    rawBody: new Blob([bytes as BlobPart], { type: spec.contentType }),
+    contentType: spec.contentType,
+    extraHeaders: { 'x-upsert': 'true' },
+  });
+  if (!uploadRes.ok) {
+    return {
+      ok: false,
+      error: uploadRes.error ?? 'Could not upload your profile picture. Please try again.',
+    };
+  }
+
+  const versionedUrl = `${PUBLIC_STORAGE_BASE}/${AVATARS_BUCKET}/${objectPath}?v=${Date.now()}`;
+  const saveRes = await saveAvatarUrl(userId, versionedUrl);
+  if (!saveRes.ok) {
+    return { ok: false, error: saveRes.error ?? 'Could not save your profile picture.' };
+  }
+  return { ok: true, url: versionedUrl };
+}
+
+export async function removeAvatar(userId: string): Promise<{ ok: boolean; error: string | null }> {
+  if (!userId) return { ok: false, error: 'Please sign in to remove your profile picture.' };
+  if (isOffline()) return { ok: false, error: OFFLINE_MESSAGE };
+
+  const saveRes = await saveAvatarUrl(userId, null);
+  if (!saveRes.ok) return saveRes;
+
+  // Best-effort cleanup of stored files across allowed extensions.
+  await Promise.allSettled(
+    (['jpg', 'png', 'webp'] as const).map((ext) =>
+      gw(`/storage/v1/object/${AVATARS_BUCKET}/${userId}/avatar.${ext}`, { method: 'DELETE' }),
+    ),
+  );
+  return { ok: true, error: null };
+}
+
+export const EMAIL_ALREADY_REGISTERED_MSG = 'Email address is already registered';
+export const EMAIL_NOT_REGISTERED_MSG = 'Email address is not registered';
+
+export function isAlreadyRegisteredError(rawText: string): boolean {
+  const lower = rawText.toLowerCase();
+  return (
+    lower.includes('already registered') ||
+    lower.includes('already been registered') ||
+    lower.includes('already exists') ||
+    lower.includes('email_exists') ||
+    lower.includes('user_already_exists') ||
+    lower.includes('duplicate')
+  );
+}
+
+export function isNotRegisteredError(rawText: string): boolean {
+  const lower = rawText.toLowerCase();
+  return (
+    lower.includes('not registered') ||
+    lower.includes('user not found') ||
+    lower.includes('user_not_found') ||
+    lower.includes('does not exist') ||
+    lower.includes('no user') ||
+    lower.includes('email not found')
+  );
+}
+
+/**
+ * Checks whether an email already exists via optional public.check_email_registered RPC.
+ * Returns true/false when the RPC is available, or null if unavailable.
+ */
+export async function checkEmailRegistered(email: string): Promise<boolean | null> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail) return null;
+  const res = await gw<boolean>('/rest/v1/rpc/check_email_registered', {
+    method: 'POST',
+    body: { email_input: cleanEmail },
+    accessToken: '',
+    skipRefresh: true,
+  });
+  if (!res.ok) return null;
+  return typeof res.data === 'boolean' ? res.data : null;
+}
+
+

@@ -199,6 +199,7 @@ object SupabaseService {
         bearerTokenOverride: String? = null,
         rawBytes: ByteArray? = null,
         contentType: String? = null,
+        extraHeaders: Map<String, String> = emptyMap(),
         allowRefresh: Boolean = true,
         isRetry: Boolean = false
     ): GatewayResponse = withContext(Dispatchers.IO) {
@@ -222,6 +223,11 @@ object SupabaseService {
 
         if (!prefer.isNullOrBlank()) {
             requestBuilder.header("Prefer", prefer)
+        }
+        extraHeaders.forEach { (k, v) ->
+            if (k.isNotBlank() && v.isNotBlank()) {
+                requestBuilder.header(k, v)
+            }
         }
 
         val upperMethod = method.uppercase()
@@ -266,6 +272,7 @@ object SupabaseService {
                     bearerTokenOverride = null,
                     rawBytes = rawBytes,
                     contentType = contentType,
+                    extraHeaders = extraHeaders,
                     allowRefresh = false,
                     isRetry = true
                 )
@@ -308,14 +315,67 @@ object SupabaseService {
 
     // ---- Auth helpers ----
 
+    const val EMAIL_ALREADY_REGISTERED_MSG = "Email address is already registered"
+    const val EMAIL_NOT_REGISTERED_MSG = "Email address is not registered"
+
+    /**
+     * Checks whether an email already exists via optional public.check_email_registered RPC.
+     * Returns true/false when the RPC is available, or null if unavailable.
+     */
+    suspend fun checkEmailRegistered(email: String): Boolean? {
+        val cleanEmail = email.trim().lowercase()
+        if (cleanEmail.isBlank()) return null
+        return try {
+            val resp = gw(
+                path = "/rest/v1/rpc/check_email_registered",
+                method = "POST",
+                body = buildJsonObject { put("email_input", cleanEmail) },
+                bearerTokenOverride = "",
+                allowRefresh = false
+            )
+            if (!resp.isSuccessful) {
+                null
+            } else {
+                val el = json.parseToJsonElement(resp.body)
+                (el as? JsonPrimitive)?.booleanOrNull
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun isAlreadyRegisteredError(rawBody: String): Boolean {
+        val lower = rawBody.lowercase()
+        return lower.contains("already registered") ||
+            lower.contains("already been registered") ||
+            lower.contains("already exists") ||
+            lower.contains("email_exists") ||
+            lower.contains("user_already_exists") ||
+            lower.contains("duplicate")
+    }
+
+    private fun isNotRegisteredError(rawBody: String): Boolean {
+        val lower = rawBody.lowercase()
+        return lower.contains("not registered") ||
+            lower.contains("user not found") ||
+            lower.contains("user_not_found") ||
+            lower.contains("does not exist") ||
+            lower.contains("no user") ||
+            lower.contains("email not found")
+    }
+
     suspend fun signUp(
         fullName: String,
         phone: String,
         email: String,
         password: String
     ): Result<AuthSessionPayload> = runCatching {
+        val cleanEmail = email.trim().lowercase()
+        if (checkEmailRegistered(cleanEmail) == true) {
+            throw GatewayException(409, EMAIL_ALREADY_REGISTERED_MSG)
+        }
         val payload = buildJsonObject {
-            put("email", email.trim())
+            put("email", cleanEmail)
             put("password", password)
             put(
                 "data",
@@ -334,7 +394,19 @@ object SupabaseService {
             allowRefresh = false
         )
         if (!resp.isSuccessful) {
-            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Sign up failed. Please try again."))
+            val msg = if (isAlreadyRegisteredError(resp.body)) {
+                EMAIL_ALREADY_REGISTERED_MSG
+            } else {
+                friendlyError(resp.body, resp.code, "Sign up failed. Please try again.")
+            }
+            throw GatewayException(resp.code, msg)
+        }
+        // When email confirmation is enabled, Supabase returns 200 OK with empty identities[] for existing emails.
+        val root = parseJsonObject(resp.body)
+        val userObj = root?.get("user") as? JsonObject ?: root
+        val identities = (userObj?.get("identities") ?: root?.get("identities")) as? JsonArray
+        if (identities != null && identities.isEmpty()) {
+            throw GatewayException(409, EMAIL_ALREADY_REGISTERED_MSG)
         }
         parseAuthSession(resp.body)
     }
@@ -375,15 +447,26 @@ object SupabaseService {
     }
 
     suspend fun requestPasswordResetOtp(email: String): Result<Unit> = runCatching {
-        // Never leak whether the email exists — caller always shows neutral confirmation message.
-        gw(
+        val cleanEmail = email.trim().lowercase()
+        if (checkEmailRegistered(cleanEmail) == false) {
+            throw GatewayException(404, EMAIL_NOT_REGISTERED_MSG)
+        }
+        val resp = gw(
             path = "/auth/v1/recover",
             method = "POST",
-            body = buildJsonObject { put("email", email.trim()) },
+            body = buildJsonObject { put("email", cleanEmail) },
             bearerTokenOverride = "",
             allowRefresh = false
         )
-        Unit
+        if (!resp.isSuccessful) {
+            Log.w(TAG, "Password reset /auth/v1/recover failed (HTTP ${resp.code}): ${resp.body.take(240)}")
+            val msg = if (isNotRegisteredError(resp.body)) {
+                EMAIL_NOT_REGISTERED_MSG
+            } else {
+                friendlyError(resp.body, resp.code, "Could not send password reset code. Please try again.")
+            }
+            throw GatewayException(resp.code, msg)
+        }
     }
 
     suspend fun sendEmailOtp(email: String): Result<Unit> = runCatching {
@@ -652,43 +735,137 @@ object SupabaseService {
 
     // ---- Storage helpers ----
 
-    suspend fun uploadAvatarJpeg(userId: String, bytes: ByteArray): Result<String> = runCatching {
-        val objectPath = "$userId/avatar.jpg"
-        val uploadResp = gw(
-            path = "/storage/v1/object/avatars/$objectPath",
-            method = "POST",
-            prefer = "resolution=merge-duplicates",
-            rawBytes = bytes,
-            contentType = "image/jpeg"
-        )
-        if (!uploadResp.isSuccessful) {
-            throw GatewayException(uploadResp.code, friendlyError(uploadResp.body, uploadResp.code, "Avatar upload failed."))
+    const val AVATARS_BUCKET = "avatars"
+    const val AVATAR_MAX_BYTES = 2 * 1024 * 1024 // 2 MB
+    private const val PUBLIC_STORAGE_BASE = "https://ogqvphevsfqquevqzvga.supabase.co/storage/v1/object/public"
+
+    data class AvatarUploadSpec(
+        val ext: String,
+        val contentType: String
+    )
+
+    /** Validates JPG, PNG, or WEBP strictly by MIME type and magic bytes. */
+    fun resolveAvatarSpec(mimeType: String?, bytes: ByteArray?): AvatarUploadSpec? {
+        val fromMagic = bytes?.let { detectImageTypeFromMagic(it) }
+        val normalizedMime = mimeType?.trim()?.lowercase()?.substringBefore(";")
+        val fromMime = when (normalizedMime) {
+            "image/jpeg", "image/jpg" -> AvatarUploadSpec("jpg", "image/jpeg")
+            "image/png" -> AvatarUploadSpec("png", "image/png")
+            "image/webp" -> AvatarUploadSpec("webp", "image/webp")
+            else -> null
         }
-        // Derive public URL from gateway origin without exposing any key
-        val publicUrl = "https://ogqvphevsfqquevqzvga.supabase.co/storage/v1/object/public/avatars/$objectPath"
-        setAvatarUrl(publicUrl)
-        publicUrl
+        // Prefer magic-byte verification when bytes are present so spoofed extensions are rejected.
+        return when {
+            bytes != null && bytes.isNotEmpty() -> fromMagic
+            else -> fromMime
+        }
     }
 
-    suspend fun setAvatarUrl(url: String): Result<Unit> = runCatching {
-        val resp = gw(
-            path = "/rest/v1/rpc/set_my_avatar",
+    private fun detectImageTypeFromMagic(bytes: ByteArray): AvatarUploadSpec? {
+        if (bytes.size >= 3 &&
+            (bytes[0].toInt() and 0xFF) == 0xFF &&
+            (bytes[1].toInt() and 0xFF) == 0xD8 &&
+            (bytes[2].toInt() and 0xFF) == 0xFF
+        ) {
+            return AvatarUploadSpec("jpg", "image/jpeg")
+        }
+        if (bytes.size >= 8 &&
+            (bytes[0].toInt() and 0xFF) == 0x89 &&
+            bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4E.toByte() &&
+            bytes[3] == 0x47.toByte() &&
+            bytes[4] == 0x0D.toByte() &&
+            bytes[5] == 0x0A.toByte() &&
+            bytes[6] == 0x1A.toByte() &&
+            bytes[7] == 0x0A.toByte()
+        ) {
+            return AvatarUploadSpec("png", "image/png")
+        }
+        if (bytes.size >= 12 &&
+            bytes[0] == 'R'.code.toByte() &&
+            bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() &&
+            bytes[3] == 'F'.code.toByte() &&
+            bytes[8] == 'W'.code.toByte() &&
+            bytes[9] == 'E'.code.toByte() &&
+            bytes[10] == 'B'.code.toByte() &&
+            bytes[11] == 'P'.code.toByte()
+        ) {
+            return AvatarUploadSpec("webp", "image/webp")
+        }
+        return null
+    }
+
+    suspend fun uploadAvatar(
+        userId: String,
+        bytes: ByteArray,
+        spec: AvatarUploadSpec
+    ): Result<String> = runCatching {
+        if (userId.isBlank()) throw GatewayException(401, "Please sign in to upload a profile picture.")
+        if (bytes.isEmpty()) throw GatewayException(400, "Could not read the selected image. Please try another file.")
+        if (bytes.size > AVATAR_MAX_BYTES) {
+            throw GatewayException(400, "Image is too large. Please choose a photo under 2 MB.")
+        }
+        val objectPath = "$userId/avatar.${spec.ext}"
+        val uploadResp = gw(
+            path = "/storage/v1/object/$AVATARS_BUCKET/$objectPath",
             method = "POST",
+            rawBytes = bytes,
+            contentType = spec.contentType,
+            extraHeaders = mapOf("x-upsert" to "true")
+        )
+        if (!uploadResp.isSuccessful) {
+            logIfRlsError("storage avatars upload", uploadResp.code, uploadResp.body)
+            throw GatewayException(
+                uploadResp.code,
+                friendlyError(uploadResp.body, uploadResp.code, "Could not upload your profile picture. Please try again.")
+            )
+        }
+        val versionedUrl = "$PUBLIC_STORAGE_BASE/$AVATARS_BUCKET/$objectPath?v=${System.currentTimeMillis()}"
+        setAvatarUrl(userId, versionedUrl).getOrThrow()
+        versionedUrl
+    }
+
+    suspend fun setAvatarUrl(userId: String, url: String): Result<Unit> = runCatching {
+        if (userId.isBlank()) throw GatewayException(401, "Please sign in to update your profile picture.")
+        val resp = gw(
+            path = "/rest/v1/profiles",
+            method = "PATCH",
+            query = mapOf("id" to "eq.$userId"),
+            prefer = "return=representation",
             body = buildJsonObject { put("avatar_url", url) }
         )
         if (!resp.isSuccessful) {
-            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Could not save avatar URL."))
+            logIfRlsError("profiles UPDATE avatar_url", resp.code, resp.body)
+            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Could not save profile picture."))
+        }
+        val updatedRows = runCatching { json.parseToJsonElement(resp.body) as? JsonArray }.getOrNull()
+        if (updatedRows != null && updatedRows.isEmpty()) {
+            throw GatewayException(404, "Profile record could not be updated. Please contact support.")
         }
     }
 
-    suspend fun removeAvatar(): Result<Unit> = runCatching {
+    suspend fun removeAvatar(userId: String): Result<Unit> = runCatching {
+        if (userId.isBlank()) throw GatewayException(401, "Please sign in to remove your profile picture.")
         val resp = gw(
-            path = "/rest/v1/rpc/remove_my_avatar",
-            method = "POST",
-            body = buildJsonObject {}
+            path = "/rest/v1/profiles",
+            method = "PATCH",
+            query = mapOf("id" to "eq.$userId"),
+            prefer = "return=representation",
+            body = buildJsonObject { put("avatar_url", kotlinx.serialization.json.JsonNull) }
         )
         if (!resp.isSuccessful) {
-            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Could not remove avatar."))
+            logIfRlsError("profiles UPDATE avatar_url=null", resp.code, resp.body)
+            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Could not remove profile picture."))
+        }
+        // Best-effort cleanup of stored avatar files; do not fail removal if old extension doesn't exist.
+        listOf("jpg", "png", "webp").forEach { ext ->
+            runCatching {
+                gw(
+                    path = "/storage/v1/object/$AVATARS_BUCKET/$userId/avatar.$ext",
+                    method = "DELETE"
+                )
+            }
         }
     }
 

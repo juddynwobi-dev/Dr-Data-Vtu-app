@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,16 +15,20 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.Refresh
@@ -32,15 +37,20 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -51,18 +61,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.core.CablePlan
 import com.example.core.DataPlan
 import com.example.core.ExamProduct
 import com.example.core.NetworkUtils
 import com.example.core.PhoneUtils
 import com.example.core.ProviderCatalog
+import com.example.ui.components.NetworkCircleLogo
 import com.example.ui.components.NetworkDetectedPill
 import com.example.ui.components.PinConfirmDialog
 import com.example.ui.components.ProviderBadge
@@ -442,9 +457,12 @@ fun DataBundlesScreen(
 ) {
     val context = LocalContext.current
     var offlineTapError by remember { mutableStateOf<String?>(null) }
+    var phoneHintError by remember { mutableStateOf<String?>(null) }
+    var networkMenuOpen by remember { mutableStateOf(false) }
 
     val refreshAndClearError = {
         offlineTapError = null
+        phoneHintError = null
         onRefreshPrices()
     }
 
@@ -456,13 +474,16 @@ fun DataBundlesScreen(
         PhoneUtils.detectNetworkFromPhone(state.profile?.phone.orEmpty()) ?: "MTN"
     }
     var selectedNetwork by remember { mutableStateOf(defaultNetwork) }
-    var selectedCategory by remember { mutableStateOf("All") }
+    var selectedTab by remember { mutableStateOf("SME Data") }
     var phone by remember { mutableStateOf(state.profile?.phone.orEmpty()) }
     var selectedPlan by remember { mutableStateOf<DataPlan?>(null) }
 
     val detected = remember(phone) { PhoneUtils.detectNetworkFromPhone(phone) }
     LaunchedEffect(detected) {
-        if (detected != null) selectedNetwork = detected
+        if (detected != null && !detected.equals(selectedNetwork, ignoreCase = true)) {
+            selectedNetwork = detected
+            selectedTab = "SME Data"
+        }
     }
 
     val deviceOnline = NetworkUtils.isOnline(context)
@@ -472,34 +493,30 @@ fun DataBundlesScreen(
     val plansForNet = remember(state.dataPlans, selectedNetwork) {
         state.dataPlans.filter { it.network.equals(selectedNetwork, true) }
     }
-    val categories = remember(plansForNet, selectedNetwork, isOnlineWithLiveData) {
-        if (!isOnlineWithLiveData) {
-            emptyList()
-        } else {
-            val base = plansForNet.map { it.category }.distinct().toMutableList()
-            // Only 9mobile includes a Daily category when online even if vtu_prices has no Daily rows.
-            if (selectedNetwork.equals("9mobile", ignoreCase = true) &&
-                base.none { it.equals("Daily", ignoreCase = true) }
-            ) {
-                base.add(0, "Daily")
-            }
-            listOf("All") + base
+    val packageTabs = remember(plansForNet, selectedNetwork, isOnlineWithLiveData) {
+        if (!isOnlineWithLiveData) emptyList()
+        else ProviderCatalog.dataPackageTabsFor(selectedNetwork, plansForNet)
+    }
+    LaunchedEffect(packageTabs) {
+        if (packageTabs.isNotEmpty() && packageTabs.none { it.equals(selectedTab, ignoreCase = true) }) {
+            selectedTab = packageTabs.first()
         }
     }
-    val filteredPlans = remember(plansForNet, selectedCategory) {
-        if (selectedCategory == "All") plansForNet
-        else plansForNet.filter { it.category.equals(selectedCategory, ignoreCase = true) }
+    val filteredPlans = remember(plansForNet, selectedNetwork, selectedTab) {
+        ProviderCatalog.filterDataPlansByTab(selectedNetwork, selectedTab, plansForNet)
     }
+    val emerald = Color(0xFF10B981)
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {
             SubScreenHeader(
-                title = "Data Bundles",
-                subtitle = state.lastPriceSyncLabel,
+                title = "Buy Data Bundle",
                 onBack = onBack,
                 trailing = {
                     IconButton(
@@ -516,82 +533,238 @@ fun DataBundlesScreen(
             )
         }
 
+        // 1. Select Network
         item {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                ProviderCatalog.telecoms.forEach { tel ->
-                    val active = selectedNetwork.equals(tel.code, true)
-                    Card(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable {
-                                selectedNetwork = tel.code
-                                selectedCategory = "All"
-                            }
-                            .then(
-                                if (active) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(14.dp))
-                                else Modifier
-                            ),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                    ) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "1. Select Network",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ProviderCatalog.telecoms.forEach { tel ->
+                        val active = selectedNetwork.equals(tel.code, true)
+                        val accent = ProviderCatalog.networkAccentColor(tel.code)
+                        Card(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable {
+                                    selectedNetwork = tel.code
+                                    selectedTab = "SME Data"
+                                }
+                                .then(
+                                    if (active) Modifier.border(2.dp, accent, RoundedCornerShape(14.dp))
+                                    else Modifier.border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.22f),
+                                        RoundedCornerShape(14.dp)
+                                    )
+                                )
+                                .testTag("data_net_${tel.code.lowercase()}"),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                         ) {
-                            ProviderBadge(tel.code, size = 34.dp, selected = active)
-                            Text(tel.code, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 12.dp, horizontal = 6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                ProviderBadge(tel.code, size = 40.dp, selected = false)
+                                Text(
+                                    text = tel.code,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
+        // 2. Recipient Phone
         item {
-            OutlinedTextField(
-                value = phone,
-                onValueChange = { if (it.length <= 18) phone = it },
-                label = { Text("Recipient Phone") },
-                trailingIcon = {
-                    if (detected != null) {
-                        Box(Modifier.padding(end = 8.dp)) { NetworkDetectedPill(detected) }
-                    }
-                },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("data_phone_input"),
-                shape = RoundedCornerShape(14.dp)
-            )
-        }
-
-        if (state.phoneBeneficiaries.isNotEmpty()) {
-            item {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(state.phoneBeneficiaries) { b ->
-                        FilterChip(
-                            selected = phone == b.identifier,
-                            onClick = {
-                                phone = b.identifier
-                                selectedNetwork = b.provider
-                            },
-                            label = { Text(b.label) }
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "2. Recipient Phone",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.45f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(
+                            width = 1.dp,
+                            color = if (phoneHintError != null) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+                            shape = RoundedCornerShape(14.dp)
                         )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 60.dp)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { networkMenuOpen = true }
+                                    .padding(end = 6.dp)
+                                    .testTag("data_phone_network_picker")
+                            ) {
+                                NetworkCircleLogo(selectedNetwork, size = 30.dp)
+                                Icon(
+                                    imageVector = Icons.Filled.ArrowDropDown,
+                                    contentDescription = "Choose network",
+                                    tint = emerald,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = networkMenuOpen,
+                                onDismissRequest = { networkMenuOpen = false }
+                            ) {
+                                ProviderCatalog.telecoms.forEach { tel ->
+                                    DropdownMenuItem(
+                                        text = { Text(tel.code, fontWeight = FontWeight.SemiBold) },
+                                        leadingIcon = { NetworkCircleLogo(tel.code, size = 24.dp) },
+                                        onClick = {
+                                            networkMenuOpen = false
+                                            selectedNetwork = tel.code
+                                            selectedTab = "SME Data"
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .padding(horizontal = 10.dp)
+                                .width(1.dp)
+                                .height(30.dp)
+                                .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                        )
+                        BasicTextField(
+                            value = phone,
+                            onValueChange = {
+                                if (it.length <= 18) {
+                                    phone = it
+                                    phoneHintError = null
+                                }
+                            },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                            singleLine = false,
+                            maxLines = 2,
+                            cursorBrush = SolidColor(emerald),
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                color = MaterialTheme.colorScheme.onSurface
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("data_phone_input"),
+                            decorationBox = { innerTextField ->
+                                Box(contentAlignment = Alignment.CenterStart) {
+                                    if (phone.isEmpty()) {
+                                        Text(
+                                            text = "Enter destination phone number",
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                                        )
+                                    }
+                                    innerTextField()
+                                }
+                            }
+                        )
+                    }
+                }
+                phoneHintError?.let { msg ->
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                if (state.phoneBeneficiaries.isNotEmpty()) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(state.phoneBeneficiaries) { b ->
+                            FilterChip(
+                                selected = phone == b.identifier,
+                                onClick = {
+                                    phone = b.identifier
+                                    selectedNetwork = b.provider
+                                    selectedTab = "SME Data"
+                                    phoneHintError = null
+                                },
+                                label = { Text(b.label) }
+                            )
+                        }
                     }
                 }
             }
         }
 
-        if (categories.size > 1) {
+        // 3. Select Package Type (underline scrollable tabs)
+        if (packageTabs.isNotEmpty()) {
             item {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(categories) { cat ->
-                        FilterChip(
-                            selected = selectedCategory == cat,
-                            onClick = { selectedCategory = cat },
-                            label = { Text(cat) },
-                            modifier = Modifier.testTag("data_cat_${cat.lowercase()}")
-                        )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "3. Select Package Type",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        packageTabs.forEach { tab ->
+                            val active = selectedTab.equals(tab, ignoreCase = true)
+                            Column(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clickable { selectedTab = tab }
+                                    .padding(horizontal = 12.dp)
+                                    .testTag("data_tab_${tab.lowercase().replace("/", "_").replace(" ", "_")}"),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = tab,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (active) emerald else emerald.copy(alpha = 0.72f),
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(vertical = 12.dp)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .height(3.dp)
+                                        .width(if (active) 76.dp else 0.dp)
+                                        .background(if (active) emerald else Color.Transparent)
+                                )
+                            }
+                        }
                     }
+                    HorizontalDivider(
+                        thickness = 1.dp,
+                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+                    )
                 }
             }
         }
@@ -629,26 +802,24 @@ fun DataBundlesScreen(
                 }
             }
             filteredPlans.isEmpty() -> {
-                val emptyText = if (
-                    selectedNetwork.equals("9mobile", ignoreCase = true) &&
-                    selectedCategory.equals("Daily", ignoreCase = true)
-                ) {
-                    "No data plans available"
-                } else {
-                    "No data plans available for $selectedNetwork."
-                }
-                item { PriceEmptyCard(emptyText, refreshAndClearError) }
+                item { PriceEmptyCard("No data plans available", refreshAndClearError) }
             }
             else -> {
                 items(filteredPlans, key = { it.id }) { plan ->
+                    val validityText = plan.validity.trim()
+                        .replace(Regex("^validity\\s*:\\s*", RegexOption.IGNORE_CASE), "")
+                        .ifBlank { "Live plan" }
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
                                 if (!NetworkUtils.isOnline(context)) {
                                     offlineTapError = NetworkUtils.OFFLINE_MESSAGE
-                                } else if (PhoneUtils.isValidNigerianPhone(phone)) {
+                                } else if (!PhoneUtils.isValidNigerianPhone(phone)) {
+                                    phoneHintError = "Enter a valid destination Nigerian phone number."
+                                } else {
                                     offlineTapError = null
+                                    phoneHintError = null
                                     selectedPlan = plan
                                 }
                             }
@@ -657,27 +828,55 @@ fun DataBundlesScreen(
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            ProviderBadge(plan.network, size = 40.dp)
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
+                            NetworkCircleLogo(plan.network, size = 44.dp)
+                            Spacer(Modifier.width(14.dp))
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = plan.sizeLabel,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                                    ) {
+                                        Text(
+                                            text = plan.category,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontSize = 10.sp,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
                                 Text(
-                                    "${plan.network} ${plan.sizeLabel}",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    "${plan.category} • ${plan.validity}",
+                                    text = "Validity: $validityText",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                            Spacer(Modifier.width(10.dp))
                             Text(
-                                PhoneUtils.formatNaira(plan.price),
+                                text = PhoneUtils.formatNaira(plan.price),
                                 style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.primary,
+                                color = emerald,
                                 fontWeight = FontWeight.Bold
                             )
                         }

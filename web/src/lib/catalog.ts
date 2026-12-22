@@ -139,7 +139,6 @@ export const BANKING_APPS = [
   { name: 'PalmPay', short: 'PP', bg: '#6B21A8', url: 'https://www.palmpay.com/', logoUrl: '/assets/icons/ic_bank_palmpay.png' },
   { name: 'Kuda', short: 'KD', bg: '#40196D', url: 'https://kuda.com/', logoUrl: '/assets/icons/ic_bank_kuda.png' },
   { name: 'Moniepoint', short: 'MP', bg: '#0369A1', url: 'https://moniepoint.com/', logoUrl: '/assets/icons/ic_bank_moniepoint.png' },
-  { name: 'Moniepoint Business', short: 'MB', bg: '#0284C7', url: 'https://business.moniepoint.com/', logoUrl: '/assets/icons/ic_bank_moniepoint.png' },
   { name: 'GTWorld', short: 'GT', bg: '#D9480F', url: 'https://www.gtbank.com/', logoUrl: '/assets/icons/ic_bank_gtworld.png' },
   { name: 'Zenith', short: 'ZB', bg: '#C92A2A', url: 'https://www.zenithbank.com/', logoUrl: '/assets/icons/ic_bank_zenith.png' },
   { name: 'Access', short: 'AC', bg: '#F59E0B', url: 'https://www.accessbankplc.com/', logoUrl: '/assets/icons/ic_bank_access.png' },
@@ -206,13 +205,88 @@ export function normalizeDiscoCode(raw: string): string {
 }
 
 function inferDataCategory(serviceId: string, rawCategory: string): string {
-  if (rawCategory.trim()) return rawCategory.trim();
-  const s = serviceId.toLowerCase();
-  if (s.includes('sme')) return 'SME';
-  if (s.includes('cg') || s.includes('corporate')) return 'Corporate';
-  if (s.includes('gift')) return 'Gifting';
-  if (s.includes('awoof')) return 'Awoof';
-  return 'Data';
+  const cat = rawCategory.trim();
+  const combined = `${cat} ${serviceId}`.toLowerCase();
+  if (combined.includes('sme')) return 'SME Data';
+  if (combined.includes('corporate') || /\bcg\b|[_-]cg|\bc\.g\b/.test(combined)) return 'Corporate';
+  if (combined.includes('gift') || combined.includes('direct')) return 'Gifting';
+  if (cat.toLowerCase().includes('daily/weekly') || cat.toLowerCase().includes('daily & weekly')) return 'Daily/Weekly';
+  if (cat.toLowerCase() === 'daily') return 'Daily';
+  if (cat.toLowerCase() === 'weekly') return 'Weekly';
+  if (cat.toLowerCase().includes('month')) return 'Monthly';
+  if (cat) return cat;
+  return 'Gifting';
+}
+
+function isMonthlyValidity(validity: string): boolean {
+  const v = validity.trim().toLowerCase();
+  if (!v) return false;
+  if (v.includes('month') || v.includes('year') || v.includes('365')) return true;
+  const match = v.match(/(\d+)\s*day/);
+  const days = match ? Number(match[1]) : NaN;
+  return Number.isFinite(days) && days >= 28;
+}
+
+function isDailyOrWeeklyValidity(validity: string): boolean {
+  const v = validity.trim().toLowerCase();
+  if (!v) return false;
+  if (v.includes('month') || v.includes('year') || v.includes('365')) return false;
+  if (v.includes('week') || v.includes('24 hr') || v.includes('48 hr') || v.includes('hr')) return true;
+  const match = v.match(/(\d+)\s*day/);
+  const days = match ? Number(match[1]) : NaN;
+  return Number.isFinite(days) && days >= 1 && days <= 21;
+}
+
+export function dataPackageTabsFor(network: string, plans: DataPlan[]): string[] {
+  const is9mobile = network.toLowerCase() === '9mobile';
+  const tabs = is9mobile
+    ? ['SME Data', 'Corporate', 'Gifting', 'Monthly', 'Daily']
+    : ['SME Data', 'Corporate', 'Gifting', 'Monthly', 'Daily/Weekly'];
+  for (const cat of Array.from(new Set(plans.map((p) => p.category.trim()).filter(Boolean)))) {
+    const low = cat.toLowerCase();
+    const covered =
+      tabs.some((t) => t.toLowerCase() === low) ||
+      low === 'sme' ||
+      low === 'cg' ||
+      low === 'corporate gifting' ||
+      low === 'direct' ||
+      (!is9mobile && (low === 'daily' || low === 'weekly'));
+    if (!covered) tabs.push(cat);
+  }
+  return tabs;
+}
+
+export function filterDataPlansByTab(network: string, tab: string, plans: DataPlan[]): DataPlan[] {
+  const t = tab.trim().toLowerCase();
+  const is9mobile = network.toLowerCase() === '9mobile';
+  return plans.filter((plan) => {
+    const cat = plan.category.trim().toLowerCase();
+    if (t === 'sme data' || t === 'sme') return cat === 'sme data' || cat === 'sme' || cat.includes('sme');
+    if (t === 'corporate') return cat === 'corporate' || cat === 'cg' || cat.includes('corporate');
+    if (t === 'gifting') return cat === 'gifting' || cat === 'direct' || cat.includes('gift');
+    if (t === 'monthly') return cat === 'monthly' || isMonthlyValidity(plan.validity);
+    if (t === 'daily/weekly') {
+      return cat === 'daily/weekly' || cat === 'daily' || cat === 'weekly' || isDailyOrWeeklyValidity(plan.validity);
+    }
+    // 9mobile Daily stays strictly matched to explicit Daily rows so missing rows show "No data plans available".
+    if (t === 'daily') return is9mobile ? cat === 'daily' : cat === 'daily' || isDailyOrWeeklyValidity(plan.validity);
+    return cat === t;
+  });
+}
+
+export function networkAccentHex(code: string): string {
+  switch (code.trim().toLowerCase()) {
+    case 'mtn':
+      return '#FFCC00';
+    case 'airtel':
+      return '#E60000';
+    case 'glo':
+      return '#28A745';
+    case '9mobile':
+      return '#006A4E';
+    default:
+      return '#2563EB';
+  }
 }
 
 function readStr(obj: Record<string, unknown>, ...keys: string[]): string {

@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,10 +27,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteForever
@@ -51,6 +54,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -62,6 +66,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -73,6 +78,7 @@ import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -82,11 +88,15 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.core.PhoneUtils
+import com.example.core.ProviderCatalog
 import com.example.core.SupportInfo
 import com.example.ui.components.ChangePinDialog
 import com.example.ui.components.CustomerSupportCard
+import com.example.ui.components.NetworkCircleLogo
 import com.example.ui.components.copyText
 import com.example.ui.state.DrDataUiState
 import com.example.ui.state.ForumTopic
@@ -95,6 +105,8 @@ import com.example.ui.theme.StatusSuccess
 @Composable
 fun SecurityProfileScreen(
     state: DrDataUiState,
+    onBack: () -> Unit,
+    onCreatePermanentAccount: (String?) -> Unit,
     onUpdatePreference: (biometric: Boolean?, appLock: Boolean?, notifications: Boolean?) -> Unit,
     onToggleDarkMode: (Boolean?) -> Unit,
     onLockAppNow: () -> Unit,
@@ -112,13 +124,27 @@ fun SecurityProfileScreen(
     onDeleteAccount: () -> Unit,
     onLogout: () -> Unit
 ) {
+    val context = LocalContext.current
     val profile = state.profile
+    val emerald = Color(0xFF10B981)
     var showAvatarModal by remember { mutableStateOf(false) }
     var showChangePin by remember { mutableStateOf(false) }
     var showChangePassword by remember { mutableStateOf(false) }
     var showChangeEmail by remember { mutableStateOf(false) }
     var showNinDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var inlineNinInput by remember { mutableStateOf("") }
+
+    val hasAvatar = !profile?.avatarUrl.isNullOrBlank()
+    var avatarLoadFailed by remember(profile?.avatarUrl) { mutableStateOf(false) }
+    val initials = (profile?.fullName?.trim()?.split(Regex("\\s+"))?.take(2)
+        ?.mapNotNull { it.firstOrNull()?.uppercaseChar() }?.joinToString("")?.ifBlank { "DD" } ?: "DD")
+    val phoneText = profile?.phone.orEmpty().trim()
+    val detectedNet = remember(phoneText) { PhoneUtils.detectNetworkFromPhone(phoneText) }
+    val hasPermAccount = !profile?.permAccountNumber.isNullOrBlank() && profile?.permAccountNumber != "—"
+    val permAcctNum = profile?.permAccountNumber.orEmpty()
+    val permBankName = profile?.permBankName?.takeIf { it.isNotBlank() } ?: "Dedicated Virtual Account"
+    val permAcctName = profile?.permAccountName.orEmpty()
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -129,134 +155,369 @@ fun SecurityProfileScreen(
         }
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 104.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
     ) {
-        item {
-            Text("Profile & Security", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        // Top App Bar matching screenshot
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 1.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier.testTag("security_back_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = "Profile & Security",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
         }
 
-        // Avatar & Profile Header
-        item {
-            val hasAvatar = !profile?.avatarUrl.isNullOrBlank()
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 28.dp, bottom = 110.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            // Centered Profile Avatar, Name, Email, Phone + Network Pill
+            item {
                 Column(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
+                    Box(
+                        modifier = Modifier.size(116.dp),
+                        contentAlignment = Alignment.Center
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(68.dp)
+                                .size(104.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primaryContainer)
+                                .border(2.5.dp, Color.White, CircleShape)
                                 .clickable { showAvatarModal = true }
-                                .testTag("avatar_edit_trigger")
+                                .testTag("avatar_edit_trigger"),
+                            contentAlignment = Alignment.Center
                         ) {
-                            if (hasAvatar) {
+                            if (hasAvatar && !avatarLoadFailed) {
                                 AsyncImage(
                                     model = profile?.avatarUrl,
                                     contentDescription = "Profile photo",
                                     contentScale = ContentScale.Crop,
+                                    onError = { avatarLoadFailed = true },
+                                    onSuccess = { avatarLoadFailed = false },
                                     modifier = Modifier.fillMaxSize().clip(CircleShape)
                                 )
                             } else {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.primaryContainer),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(Icons.Filled.Person, contentDescription = null, modifier = Modifier.size(34.dp), tint = MaterialTheme.colorScheme.primary)
-                                }
+                                Text(
+                                    text = initials,
+                                    style = MaterialTheme.typography.headlineLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
                             }
+                        }
+
+                        // Emerald circular camera badge overlapping bottom-right with 48dp touch target
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .minimumInteractiveComponentSize()
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .clickable(enabled = !state.isLoading) {
+                                    photoPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                }
+                                .testTag("avatar_camera_badge_btn"),
+                            contentAlignment = Alignment.Center
+                        ) {
                             Box(
                                 modifier = Modifier
-                                    .size(24.dp)
-                                    .align(Alignment.BottomEnd)
+                                    .size(34.dp)
                                     .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary),
+                                    .background(emerald)
+                                    .border(2.dp, MaterialTheme.colorScheme.background, CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Filled.CameraAlt, contentDescription = if (hasAvatar) "Change profile picture" else "Add profile picture", tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(14.dp))
-                            }
-                        }
-                        Spacer(Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(profile?.fullName ?: "Dr Data User", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text(profile?.email.orEmpty(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            if (!profile?.phone.isNullOrBlank()) {
-                                Text(profile?.phone.orEmpty(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                            }
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = { showAvatarModal = true },
-                            modifier = Modifier.weight(1f).testTag("avatar_manage_btn")
-                        ) {
-                            Icon(Icons.Filled.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (hasAvatar) "Change Photo" else "Add Photo")
-                        }
-                        if (hasAvatar) {
-                            OutlinedButton(
-                                onClick = { onRemoveAvatar() },
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                                modifier = Modifier.testTag("avatar_remove_btn")
-                            ) {
-                                Icon(Icons.Filled.DeleteForever, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Remove")
+                                if (state.isLoading) {
+                                    CircularProgressIndicator(
+                                        color = Color.White,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.CameraAlt,
+                                        contentDescription = if (hasAvatar) "Change profile picture" else "Add profile picture",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         }
                     }
-                }
-            }
-        }
 
-        // NIN Verification Card
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        Icons.Filled.VerifiedUser,
-                        contentDescription = null,
-                        tint = if (profile?.ninVerified == true) StatusSuccess else MaterialTheme.colorScheme.onSurfaceVariant
+                    Spacer(Modifier.height(14.dp))
+
+                    Text(
+                        text = profile?.fullName?.takeIf { it.isNotBlank() } ?: "Dr Data User",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        textAlign = TextAlign.Center
                     )
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("NIN Verification", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+
+                    if (!profile?.email.isNullOrBlank()) {
+                        Spacer(Modifier.height(4.dp))
                         Text(
-                            if (profile?.ninVerified == true) "Verified (${profile.nin})" else "Unverified • Required for higher limits",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = profile?.email.orEmpty(),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
                         )
                     }
-                    TextButton(onClick = { showNinDialog = true }) {
-                        Text(if (profile?.ninVerified == true) "Update" else "Verify")
+
+                    if (phoneText.isNotBlank()) {
+                        Spacer(Modifier.height(12.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            if (detectedNet != null) {
+                                NetworkCircleLogo(code = detectedNet, size = 24.dp)
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            Text(
+                                text = phoneText,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            if (detectedNet != null) {
+                                Spacer(Modifier.width(10.dp))
+                                val badgeColor = ProviderCatalog.networkAccentColor(detectedNet)
+                                val pillFg = if (detectedNet.equals("MTN", true)) Color(0xFF1A1A1A) else Color.White
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(badgeColor)
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    NetworkCircleLogo(code = detectedNet, size = 18.dp)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = detectedNet,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = pillFg,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
-        }
+
+            // Dedicated Virtual Account Card (matching screenshot)
+            if (hasPermAccount) {
+                item {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { copyText(context, "Account Number", permAcctNum) }
+                            .testTag("dedicated_virtual_account_card"),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+                        ),
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Dedicated Virtual Account",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Icon(
+                                    imageVector = Icons.Filled.ContentCopy,
+                                    contentDescription = "Copy account number",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Text(
+                                text = "$permAcctNum ($permBankName)",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            if (permAcctName.isNotBlank()) {
+                                Text(
+                                    text = "Acct Name: $permAcctName",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = emerald,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Permanent Funding Account (NIN) Section (matching screenshot)
+            item {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Permanent Funding Account (NIN)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Text(
+                        text = "Verify your 11-digit National Identity Number (NIN) to create or manage your permanent dedicated funding account.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    ) {
+                        if (hasPermAccount) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 18.dp, vertical = 18.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(emerald.copy(alpha = 0.16f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.CheckCircle,
+                                        contentDescription = "Active",
+                                        tint = emerald,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(14.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Permanent Dedicated Account",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Dedicated Virtual Account • Active",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = emerald,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = inlineNinInput,
+                                    onValueChange = { inlineNinInput = it.filter(Char::isDigit).take(11) },
+                                    label = { Text("11-digit NIN") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier.fillMaxWidth().testTag("security_nin_input"),
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                                Button(
+                                    onClick = {
+                                        val clean = inlineNinInput.takeIf { it.length == 11 }
+                                        onCreatePermanentAccount(clean)
+                                    },
+                                    enabled = !state.isCreatingPermanentAccount && inlineNinInput.length == 11,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = emerald,
+                                        contentColor = Color.White
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("security_create_perm_btn")
+                                ) {
+                                    if (state.isCreatingPermanentAccount) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                            color = Color.White
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Creating Account...")
+                                    } else {
+                                        Text("Create Permanent Account", fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                                state.permanentAccountError?.let { err ->
+                                    Text(
+                                        text = err,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
         // Security Toggles
         item {
@@ -345,14 +606,15 @@ fun SecurityProfileScreen(
 
         item { CustomerSupportCard() }
 
-        item {
-            Text(
-                SupportInfo.APP_VERSION,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
-            )
+            item {
+                Text(
+                    SupportInfo.APP_VERSION,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+                )
+            }
         }
     }
 
@@ -378,23 +640,26 @@ fun SecurityProfileScreen(
                             .background(MaterialTheme.colorScheme.primaryContainer),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (hasAvatar) {
+                        if (hasAvatar && !avatarLoadFailed) {
                             AsyncImage(
                                 model = profile?.avatarUrl,
                                 contentDescription = "Current profile photo preview",
                                 contentScale = ContentScale.Crop,
+                                onError = { avatarLoadFailed = true },
+                                onSuccess = { avatarLoadFailed = false },
                                 modifier = Modifier.fillMaxSize().clip(CircleShape)
                             )
                         } else {
-                            Icon(
-                                Icons.Filled.Person,
-                                contentDescription = null,
-                                modifier = Modifier.size(42.dp),
-                                tint = MaterialTheme.colorScheme.primary
+                            Text(
+                                text = initials,
+                                style = MaterialTheme.typography.headlineMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
                             )
                         }
                     }
                     Button(
+                        enabled = !state.isLoading,
                         onClick = {
                             photoPicker.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -406,6 +671,12 @@ fun SecurityProfileScreen(
                         Spacer(Modifier.width(8.dp))
                         Text(if (hasAvatar) "Change Photo from Gallery" else "Choose Photo from Gallery")
                     }
+                    Text(
+                        text = "JPG, PNG, or WEBP • Max 2 MB",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
                     OutlinedTextField(
                         value = urlInput,
                         onValueChange = { urlInput = it },
@@ -415,6 +686,7 @@ fun SecurityProfileScreen(
                     )
                     if (hasAvatar) {
                         TextButton(
+                            enabled = !state.isLoading,
                             onClick = { onRemoveAvatar(); showAvatarModal = false },
                             modifier = Modifier.testTag("dialog_remove_avatar_btn")
                         ) {
@@ -428,7 +700,7 @@ fun SecurityProfileScreen(
             dismissButton = { TextButton(onClick = { showAvatarModal = false }) { Text("Cancel") } },
             confirmButton = {
                 Button(
-                    enabled = urlInput.trim().startsWith("https://"),
+                    enabled = !state.isLoading && urlInput.trim().startsWith("https://"),
                     onClick = { onUpdateAvatarUrl(urlInput); showAvatarModal = false }
                 ) { Text("Save URL") }
             }

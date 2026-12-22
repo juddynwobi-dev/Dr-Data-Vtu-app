@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -53,7 +54,29 @@ fun ProviderBadge(
 ) {
     val info = ProviderCatalog.badgeFor(code)
     val shape = RoundedCornerShape(12.dp)
-    if (info.logoRes != null) {
+    val isTelecomLogo = info.code.equals("MTN", true) ||
+        info.code.equals("Airtel", true) ||
+        info.code.equals("GLO", true) ||
+        info.code.equals("9mobile", true)
+    if (info.logoRes != null && isTelecomLogo) {
+        Box(
+            modifier = Modifier
+                .size(size)
+                .clip(shape)
+                .then(
+                    if (selected) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, shape)
+                    else Modifier
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                painter = painterResource(info.logoRes),
+                contentDescription = "${info.name} logo",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    } else if (info.logoRes != null) {
         Box(
             modifier = Modifier
                 .size(size)
@@ -115,11 +138,10 @@ fun NetworkDetectedPill(network: String?) {
             Image(
                 painter = painterResource(info.logoRes),
                 contentDescription = "${info.name} logo",
-                contentScale = ContentScale.Fit,
+                contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .size(16.dp)
-                    .clip(CircleShape)
-                    .background(Color.White)
+                    .clip(RoundedCornerShape(4.dp))
             )
         } else {
             Box(
@@ -136,5 +158,39 @@ fun NetworkDetectedPill(network: String?) {
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurface
         )
+    }
+}
+
+@Composable
+fun NetworkCircleLogo(
+    code: String,
+    size: Dp = 44.dp
+) {
+    val info = ProviderCatalog.badgeFor(code)
+    if (info.logoRes != null) {
+        Image(
+            painter = painterResource(info.logoRes),
+            contentDescription = "${info.name} logo",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(size)
+                .clip(CircleShape)
+        )
+    } else {
+        Box(
+            modifier = Modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(info.bgColor),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = info.shortLabel.take(3),
+                color = info.fgColor,
+                fontWeight = FontWeight.Bold,
+                fontSize = 11.sp,
+                maxLines = 1
+            )
+        }
     }
 }

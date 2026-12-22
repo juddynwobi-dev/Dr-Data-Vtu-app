@@ -91,7 +91,6 @@ import com.example.R
 import com.example.core.PhoneUtils
 import com.example.core.SupportInfo
 import com.example.data.local.TransactionEntity
-import com.example.ui.components.HomeProfileSecuritySheet
 import com.example.ui.components.ProviderBadge
 import com.example.ui.components.copyText
 import com.example.ui.state.DrDataUiState
@@ -134,10 +133,10 @@ fun HomeDashboardScreen(
     val context = LocalContext.current
     val profile = state.profile
     var showCreatePermDialog by remember { mutableStateOf(false) }
-    var showProfileSheet by remember { mutableStateOf(false) }
     var ninInput by remember { mutableStateOf("") }
     val firstName = profile?.fullName?.trim()?.substringBefore(" ")?.ifBlank { "there" } ?: "there"
-    val initials = (profile?.fullName?.trim()?.split(" ")?.take(2)?.mapNotNull { it.firstOrNull()?.uppercaseChar() }?.joinToString("") ?: "DD")
+    val initials = (profile?.fullName?.trim()?.split(Regex("\\s+"))?.take(2)?.mapNotNull { it.firstOrNull()?.uppercaseChar() }?.joinToString("")?.ifBlank { "DD" } ?: "DD")
+    var avatarLoadFailed by remember(profile?.avatarUrl) { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -158,7 +157,7 @@ fun HomeDashboardScreen(
                         modifier = Modifier
                             .size(48.dp)
                             .clip(CircleShape)
-                            .clickable { showProfileSheet = true }
+                            .clickable { onNavigateSecurity() }
                             .testTag("home_profile_avatar_btn"),
                         contentAlignment = Alignment.Center
                     ) {
@@ -170,11 +169,13 @@ fun HomeDashboardScreen(
                                 .border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (!profile?.avatarUrl.isNullOrBlank()) {
+                            if (!profile?.avatarUrl.isNullOrBlank() && !avatarLoadFailed) {
                                 AsyncImage(
                                     model = profile?.avatarUrl,
                                     contentDescription = "Open profile and security",
                                     contentScale = ContentScale.Crop,
+                                    onError = { avatarLoadFailed = true },
+                                    onSuccess = { avatarLoadFailed = false },
                                     modifier = Modifier.fillMaxSize().clip(CircleShape)
                                 )
                             } else {
@@ -754,20 +755,6 @@ fun HomeDashboardScreen(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
             )
         }
-    }
-
-    if (showProfileSheet) {
-        HomeProfileSecuritySheet(
-            profile = profile,
-            onDismiss = { showProfileSheet = false },
-            onUpdateAvatarUri = onUpdateAvatarUri,
-            onUpdateAvatarUrl = onUpdateAvatarUrl,
-            onRemoveAvatar = onRemoveAvatar,
-            onUpdatePreference = onUpdatePreference,
-            onLockAppNow = onLockAppNow,
-            onOpenFullSecurity = onNavigateSecurity,
-            onLogout = onLogout
-        )
     }
 
     if (state.showFundSheet) {

@@ -156,7 +156,11 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             pendingSignInName = ""
             pendingSignInPhone = ""
         }
-        _uiState.update { it.copy(authMode = mode, errorMessage = null, infoMessage = null) }
+        _uiState.update { it.copy(authMode = mode, errorMessage = null, authEmailError = null, infoMessage = null) }
+    }
+
+    fun clearAuthEmailError() {
+        _uiState.update { if (it.authEmailError != null) it.copy(authEmailError = null) else it }
     }
 
     fun clearMessages() {
@@ -367,7 +371,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (!requireOnline()) return
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
+            _uiState.update { it.copy(isLoading = true, errorMessage = null, authEmailError = null, infoMessage = null) }
             val res = SupabaseService.signUp(cleanName, normalizedPhone, cleanEmail, password)
             res.onSuccess { session ->
                 val access = session.accessToken
@@ -414,7 +418,14 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                         }
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(isLoading = false, errorMessage = friendlyFailure(err, "Sign up failed.")) }
+                val msg = friendlyFailure(err, "Sign up failed.")
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        authEmailError = if (msg == SupabaseService.EMAIL_ALREADY_REGISTERED_MSG) msg else null,
+                        errorMessage = msg
+                    )
+                }
             }
         }
     }
@@ -548,7 +559,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 email = remote.email.ifBlank { current?.email.orEmpty() },
                 fullName = remote.fullName ?: current?.fullName.orEmpty(),
                 phone = remote.phone ?: current?.phone.orEmpty(),
-                avatarUrl = remote.avatarUrl ?: current?.avatarUrl,
+                avatarUrl = remote.avatarUrl?.takeIf { it.isNotBlank() },
                 nin = remote.nin ?: current?.nin,
                 ninVerified = remote.ninVerified,
                 walletBalance = remote.walletBalance,
@@ -612,18 +623,29 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun sendPasswordReset(email: String) {
-        val clean = email.trim()
+        val clean = email.trim().lowercase()
         if (!clean.contains("@")) {
             _uiState.update { it.copy(errorMessage = "Enter a valid email address.") }
             return
         }
         if (!requireOnline()) return
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
-            // Always show the same neutral message regardless of response, then open the OTP screen.
+            _uiState.update { it.copy(isLoading = true, errorMessage = null, authEmailError = null, infoMessage = null) }
             val res = SupabaseService.requestPasswordResetOtp(clean)
-            if (NetworkUtils.isNetworkException(res.exceptionOrNull())) {
-                _uiState.update { it.copy(isLoading = false, errorMessage = NetworkUtils.OFFLINE_MESSAGE) }
+            if (res.isFailure) {
+                val err = res.exceptionOrNull()
+                val msg = if (NetworkUtils.isNetworkException(err)) {
+                    NetworkUtils.OFFLINE_MESSAGE
+                } else {
+                    friendlyFailure(err, "Could not send password reset code. Please try again.")
+                }
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        authEmailError = if (msg == SupabaseService.EMAIL_NOT_REGISTERED_MSG) msg else null,
+                        errorMessage = msg
+                    )
+                }
                 return@launch
             }
             recoveryAccessToken = null
@@ -641,14 +663,24 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun resendRecoveryOtp() {
-        val email = _uiState.value.pendingOtpEmail
+        val email = _uiState.value.pendingOtpEmail.trim().lowercase()
         if (email.isBlank()) return
         if (!requireOnline()) return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
             val res = SupabaseService.requestPasswordResetOtp(email)
-            if (NetworkUtils.isNetworkException(res.exceptionOrNull())) {
-                _uiState.update { it.copy(isLoading = false, errorMessage = NetworkUtils.OFFLINE_MESSAGE) }
+            if (res.isFailure) {
+                val err = res.exceptionOrNull()
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = if (NetworkUtils.isNetworkException(err)) {
+                            NetworkUtils.OFFLINE_MESSAGE
+                        } else {
+                            friendlyFailure(err, "Could not resend password reset code. Please try again.")
+                        }
+                    )
+                }
                 return@launch
             }
             _uiState.update {
@@ -1424,58 +1456,86 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateAvatarFromUri(uri: Uri) {
         val profile = _uiState.value.profile ?: return
+        if (!requireOnline()) return
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true) }
-            val jpegBytes = withContext(Dispatchers.IO) {
-                try {
-                    val stream = getApplication<Application>().contentResolver.openInputStream(uri)
-                        ?: return@withContext null
-                    val original = BitmapFactory.decodeStream(stream)
-                    stream.close()
-                    if (original == null) return@withContext null
-                    val maxDim = 512
-                    val ratio = minOf(maxDim.toFloat() / original.width, maxDim.toFloat() / original.height, 1f)
-                    val scaled = Bitmap.createScaledBitmap(
-                        original,
-                        (original.width * ratio).toInt().coerceAtLeast(1),
-                        (original.height * ratio).toInt().coerceAtLeast(1),
-                        true
-                    )
-                    ByteArrayOutputStream().use { out ->
-                        scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)
-                        out.toByteArray()
-                    }
-                } catch (_: Throwable) {
-                    null
+            _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
+            val resolver = getApplication<Application>().contentResolver
+            val mimeType = resolver.getType(uri)?.trim()?.lowercase()
+            if (!mimeType.isNullOrBlank() &&
+                mimeType !in setOf("image/jpeg", "image/jpg", "image/png", "image/webp")
+            ) {
+                _uiState.update {
+                    it.copy(isLoading = false, errorMessage = "Please choose a JPG, PNG, or WEBP image.")
                 }
-            }
-            if (jpegBytes == null) {
-                _uiState.update { it.copy(isLoading = false, errorMessage = "Unable to process selected image.") }
                 return@launch
             }
+
+            val readOutcome = withContext(Dispatchers.IO) {
+                try {
+                    val maxAllowed = SupabaseService.AVATAR_MAX_BYTES
+                    val stream = resolver.openInputStream(uri)
+                        ?: return@withContext Pair<ByteArray?, String?>(null, "Could not open the selected image. Please try another file.")
+                    stream.use { input ->
+                        val out = ByteArrayOutputStream()
+                        val buffer = ByteArray(16 * 1024)
+                        var total = 0
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            total += read
+                            if (total > maxAllowed) {
+                                return@withContext Pair<ByteArray?, String?>(
+                                    null,
+                                    "Image is too large. Please choose a photo under 2 MB."
+                                )
+                            }
+                            out.write(buffer, 0, read)
+                        }
+                        val bytes = out.toByteArray()
+                        if (bytes.isEmpty()) {
+                            Pair(null, "Could not read the selected image. Please try another file.")
+                        } else {
+                            Pair(bytes, null)
+                        }
+                    }
+                } catch (_: Throwable) {
+                    Pair(null, "Unable to read the selected image. Please try again.")
+                }
+            }
+
+            val rawBytes = readOutcome.first
+            if (rawBytes == null) {
+                _uiState.update {
+                    it.copy(isLoading = false, errorMessage = readOutcome.second ?: "Unable to read the selected image.")
+                }
+                return@launch
+            }
+
+            val spec = SupabaseService.resolveAvatarSpec(mimeType, rawBytes)
+            if (spec == null) {
+                _uiState.update {
+                    it.copy(isLoading = false, errorMessage = "Please choose a JPG, PNG, or WEBP image.")
+                }
+                return@launch
+            }
+
             val isUpdate = !profile.avatarUrl.isNullOrBlank()
-            val filesDir = getApplication<Application>().filesDir
-            val localFile = withContext(Dispatchers.IO) {
-                filesDir.listFiles { _, name ->
-                    name.startsWith("avatar_${profile.id}") && name.endsWith(".jpg")
-                }?.forEach { it.delete() }
-                val outFile = java.io.File(filesDir, "avatar_${profile.id}_${System.currentTimeMillis()}.jpg")
-                outFile.writeBytes(jpegBytes)
-                outFile
+            val uploadResult = SupabaseService.uploadAvatar(profile.id, rawBytes, spec)
+            if (uploadResult.isFailure) {
+                val errMsg = uploadResult.exceptionOrNull()?.message
+                    ?: "Could not upload profile picture. Please try again."
+                _uiState.update { it.copy(isLoading = false, errorMessage = errMsg) }
+                return@launch
             }
-            val localPath = Uri.fromFile(localFile).toString()
-            val savedUrl = if (SupabaseService.isLiveConfigured && NetworkUtils.isOnline(getApplication())) {
-                val uploaded = SupabaseService.uploadAvatarJpeg(profile.id, jpegBytes).getOrNull()
-                if (!uploaded.isNullOrBlank()) "$uploaded?t=${System.currentTimeMillis()}" else localPath
-            } else {
-                localPath
-            }
+
+            val savedUrl = uploadResult.getOrThrow()
             val updated = profile.copy(avatarUrl = savedUrl, updatedAt = System.currentTimeMillis())
             withContext(Dispatchers.IO) { activeDb?.userProfileDao()?.upsertProfile(updated) }
             _uiState.update {
                 it.copy(
                     isLoading = false,
                     profile = updated,
+                    infoMessage = if (isUpdate) "Profile picture updated." else "Profile picture added.",
                     statusBanner = if (isUpdate) "Profile picture updated." else "Profile picture added."
                 )
             }
@@ -1489,30 +1549,62 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         val profile = _uiState.value.profile ?: return
+        if (!requireOnline()) return
         viewModelScope.launch {
-            if (SupabaseService.isLiveConfigured && NetworkUtils.isOnline(getApplication())) {
-                SupabaseService.setAvatarUrl(clean)
+            _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
+            val saveResult = SupabaseService.setAvatarUrl(profile.id, clean)
+            if (saveResult.isFailure) {
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = saveResult.exceptionOrNull()?.message ?: "Could not save profile picture."
+                    )
+                }
+                return@launch
             }
             val updated = profile.copy(avatarUrl = clean, updatedAt = System.currentTimeMillis())
             withContext(Dispatchers.IO) { activeDb?.userProfileDao()?.upsertProfile(updated) }
-            _uiState.update { it.copy(profile = updated, statusBanner = "Profile picture updated.") }
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    profile = updated,
+                    infoMessage = "Profile picture updated.",
+                    statusBanner = "Profile picture updated."
+                )
+            }
         }
     }
 
     fun removeAvatar() {
         val profile = _uiState.value.profile ?: return
+        if (!requireOnline()) return
         viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
+            val removeResult = SupabaseService.removeAvatar(profile.id)
+            if (removeResult.isFailure) {
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = removeResult.exceptionOrNull()?.message ?: "Could not remove profile picture."
+                    )
+                }
+                return@launch
+            }
             withContext(Dispatchers.IO) {
                 getApplication<Application>().filesDir.listFiles { _, name ->
-                    name.startsWith("avatar_${profile.id}") && name.endsWith(".jpg")
+                    name.startsWith("avatar_${profile.id}")
                 }?.forEach { it.delete() }
-            }
-            if (SupabaseService.isLiveConfigured && NetworkUtils.isOnline(getApplication())) {
-                SupabaseService.removeAvatar()
             }
             val updated = profile.copy(avatarUrl = null, updatedAt = System.currentTimeMillis())
             withContext(Dispatchers.IO) { activeDb?.userProfileDao()?.upsertProfile(updated) }
-            _uiState.update { it.copy(profile = updated, statusBanner = "Profile picture removed.") }
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    profile = updated,
+                    infoMessage = "Profile picture removed.",
+                    statusBanner = "Profile picture removed."
+                )
+            }
         }
     }
 
