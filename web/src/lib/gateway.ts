@@ -12,6 +12,7 @@ export const EDGE_FUNCTIONS = {
   flutterwaveWebhook: '/functions/v1/Flutterwave--webhook',
   generateApiKey: '/functions/v1/Generate-api-key',
   gsubzVtuServices: '/functions/v1/Gsubz-VTU-Services',
+  vtuApi: '/functions/v1/vtu-api',
 } as const;
 
 export const EDGE_FUNCTION_URLS = {
@@ -21,6 +22,7 @@ export const EDGE_FUNCTION_URLS = {
   flutterwaveWebhook: `${FUNCTIONS_BASE}/Flutterwave--webhook`,
   generateApiKey: `${FUNCTIONS_BASE}/Generate-api-key`,
   gsubzVtuServices: `${FUNCTIONS_BASE}/Gsubz-VTU-Services`,
+  vtuApi: `${FUNCTIONS_BASE}/vtu-api`,
 } as const;
 
 export const OFFLINE_MESSAGE =
@@ -117,6 +119,234 @@ function extractError(rawText: string, status: number, isOtp = false): string {
   if (status === 401) return 'Your session expired. Please sign in again.';
   if (status >= 500) return 'Server is temporarily unavailable. Please try again shortly.';
   return 'Request failed. Please try again.';
+}
+
+const PROVIDER_BALANCE_KEYWORDS = [
+  'insufficient',
+  'low balance',
+  'balance too low',
+  'not enough',
+  'empty balance',
+  'merchant balance',
+  'provider balance',
+  'api balance',
+  'vendor balance',
+  'reseller balance',
+  'admin wallet',
+  'wallet balance',
+  'gsubz',
+  'fund your',
+  'please fund',
+  'top up',
+  'top-up',
+  'no fund',
+  'out of fund',
+];
+
+const FAILURE_STATUS_TOKENS = new Set([
+  'failed',
+  'fail',
+  'error',
+  'declined',
+  'rejected',
+  'cancelled',
+  'canceled',
+  'reversed',
+  'refunded',
+  'unsuccessful',
+  'insufficient',
+  'transaction_failed',
+  'order_failed',
+  'low_balance',
+  'api_error',
+]);
+
+function formatPurchaseFailure(rawReason?: string | null): string {
+  const cleaned = (rawReason ?? '').replace(/supabase/gi, 'server').trim();
+  const lower = cleaned.toLowerCase();
+  if (
+    !cleaned ||
+    PROVIDER_BALANCE_KEYWORDS.some((kw) => lower.includes(kw)) ||
+    lower.includes('gsubz') ||
+    lower.includes('provider') ||
+    lower.includes('upstream') ||
+    lower.includes('insufficient')
+  ) {
+    return 'Purchase failed. Please try again later.';
+  }
+  return lower.startsWith('purchase failed') ? cleaned : `Purchase failed: ${cleaned}`;
+}
+
+function inspectVtuObject(obj: Record<string, unknown>, depth = 0): string | null {
+  if (depth > 4) return null;
+
+  if (obj.success === false || obj.ok === false) {
+    const candidate = obj.description ?? obj.message ?? obj.msg ?? obj.error;
+    return typeof candidate === 'string' && candidate.trim() ? candidate.trim() : 'failed';
+  }
+
+  if (typeof obj.status === 'string') {
+    const statusLower = obj.status.trim().toLowerCase();
+    if (
+      FAILURE_STATUS_TOKENS.has(statusLower) ||
+      statusLower.includes('failed') ||
+      statusLower.includes('insufficient') ||
+      statusLower.includes('unsuccessful') ||
+      statusLower.includes('error')
+    ) {
+      const candidate = obj.description ?? obj.message ?? obj.msg ?? obj.error;
+      return typeof candidate === 'string' && candidate.trim() ? candidate.trim() : statusLower;
+    }
+  }
+
+  if (obj.code !== undefined && obj.code !== null) {
+    const codeStr = String(obj.code).trim().toLowerCase();
+    const numCode = Number(codeStr);
+    if ((Number.isFinite(numCode) && numCode >= 400) || FAILURE_STATUS_TOKENS.has(codeStr)) {
+      const candidate = obj.description ?? obj.message ?? obj.msg ?? obj.error;
+      return typeof candidate === 'string' && candidate.trim() ? candidate.trim() : codeStr;
+    }
+  }
+
+  const errVal = obj.error;
+  if (errVal === true) return 'error';
+  if (typeof errVal === 'string') {
+    const lower = errVal.trim().toLowerCase();
+    if (lower && !['null', 'false', 'none', '0'].includes(lower)) return errVal.trim();
+  } else if (errVal && typeof errVal === 'object' && !Array.isArray(errVal) && Object.keys(errVal).length > 0) {
+    return 'error';
+  }
+
+  const textKeys = [
+    'description',
+    'response_description',
+    'message',
+    'msg',
+    'reason',
+    'detail',
+    'details',
+    'error_description',
+    'error_message',
+    'api_response',
+  ];
+  for (const k of textKeys) {
+    const val = obj[k];
+    if (typeof val !== 'string' || !val.trim()) continue;
+    const lower = val.toLowerCase();
+    if (
+      PROVIDER_BALANCE_KEYWORDS.some((kw) => lower.includes(kw)) ||
+      lower.includes('purchase failed') ||
+      lower.includes('transaction failed') ||
+      lower.includes('order failed') ||
+      lower.includes('unable to process') ||
+      lower.includes('unable to complete')
+    ) {
+      return val.trim();
+    }
+  }
+
+  for (const k of ['data', 'response', 'result', 'gsubz', 'provider_response', 'upstream']) {
+    const nested = obj[k];
+    if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+      const found = inspectVtuObject(nested as Record<string, unknown>, depth + 1);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+export function detectVtuPurchaseFailure(res: GwResponse): string | null {
+  const lowerRaw = (res.rawText ?? '').toLowerCase();
+  if (!res.ok) {
+    if (res.status === 0) {
+      return res.error ?? OFFLINE_MESSAGE;
+    }
+    const nestedReason =
+      res.data && typeof res.data === 'object' && !Array.isArray(res.data)
+        ? inspectVtuObject(res.data as Record<string, unknown>, 0)
+        : null;
+    const reason =
+      res.error ??
+      nestedReason ??
+      (PROVIDER_BALANCE_KEYWORDS.some((kw) => lowerRaw.includes(kw)) ? 'insufficient' : null);
+    return formatPurchaseFailure(reason);
+  }
+  if (res.data && typeof res.data === 'object' && !Array.isArray(res.data)) {
+    const detected = inspectVtuObject(res.data as Record<string, unknown>, 0);
+    if (detected) return formatPurchaseFailure(detected);
+  } else if (
+    PROVIDER_BALANCE_KEYWORDS.some((kw) => lowerRaw.includes(kw)) ||
+    lowerRaw.includes('transaction failed') ||
+    lowerRaw.includes('order failed') ||
+    lowerRaw.includes('purchase failed')
+  ) {
+    return 'Purchase failed. Please try again later.';
+  }
+  return null;
+}
+
+/**
+ * Call the public vtu-api Edge Function directly using the user's generated API key
+ * (never substituting the user's login JWT).
+ */
+export async function callVtuApiWithKey(
+  apiKey: string,
+  body: Record<string, unknown>,
+): Promise<GwResponse> {
+  const cleanKey = apiKey.trim();
+  if (!cleanKey) {
+    return {
+      ok: false,
+      status: 400,
+      data: null,
+      rawText: '',
+      error: 'Generate a Developer API key first.',
+    };
+  }
+  if (isOffline()) {
+    return {
+      ok: false,
+      status: 0,
+      data: null,
+      rawText: '',
+      error: OFFLINE_MESSAGE,
+    };
+  }
+  let response: Response;
+  try {
+    response = await fetch(EDGE_FUNCTION_URLS.vtuApi, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${cleanKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    return {
+      ok: false,
+      status: 0,
+      data: null,
+      rawText: '',
+      error: OFFLINE_MESSAGE,
+    };
+  }
+  const rawText = await response.text();
+  let data: unknown = null;
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      data = null;
+    }
+  }
+  return {
+    ok: response.ok,
+    status: response.status,
+    data,
+    rawText,
+    error: response.ok ? null : extractError(rawText, response.status),
+  };
 }
 
 async function refreshSession(): Promise<boolean> {

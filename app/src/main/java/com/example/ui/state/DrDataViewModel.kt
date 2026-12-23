@@ -183,10 +183,12 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 if (localProfile != null) {
                     val devKey = withContext(Dispatchers.IO) { secureStorage.getDeveloperApiKey(savedUid).orEmpty() }
                     val webhook = withContext(Dispatchers.IO) { secureStorage.getWebhookUrl(savedUid) }
+                    val useKeyForVtu = withContext(Dispatchers.IO) { secureStorage.getUseApiKeyForVtu(savedUid) }
                     _uiState.update {
                         it.copy(
                             profile = localProfile,
                             developerApiKey = devKey,
+                            useApiKeyForVtu = useKeyForVtu && devKey.isNotBlank(),
                             webhookUrl = webhook
                         )
                     }
@@ -713,6 +715,8 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 isLoading = true,
                 profile = profile,
                 developerApiKey = secureStorage.getDeveloperApiKey(uid).orEmpty(),
+                useApiKeyForVtu = secureStorage.getUseApiKeyForVtu(uid) &&
+                    !secureStorage.getDeveloperApiKey(uid).isNullOrBlank(),
                 webhookUrl = secureStorage.getWebhookUrl(uid),
                 permBankName = null,
                 permAccountNumber = null,
@@ -1389,12 +1393,52 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     put("reference", reference)
                 }
-                val edgeResult = SupabaseService.invokeVtuEdgeFunction(payload)
+                val activeApiKey = _uiState.value.developerApiKey.trim()
+                val edgeResult = if (_uiState.value.useApiKeyForVtu && activeApiKey.isNotEmpty()) {
+                    SupabaseService.invokeVtuApiWithKey(activeApiKey, payload)
+                } else {
+                    SupabaseService.invokeVtuEdgeFunction(payload)
+                }
                 if (edgeResult.isFailure) {
+                    val failureMsg = friendlyFailure(
+                        edgeResult.exceptionOrNull(),
+                        "Purchase failed. Please try again later."
+                    ).let { msg ->
+                        if (NetworkUtils.isNetworkException(edgeResult.exceptionOrNull())) msg
+                        else if (msg.lowercase().startsWith("purchase failed")) msg
+                        else "Purchase failed. Please try again later."
+                    }
+                    val failedTx = TransactionEntity(
+                        id = UUID.randomUUID().toString(),
+                        userId = profile.id,
+                        reference = reference,
+                        serviceType = serviceType,
+                        provider = provider,
+                        recipient = recipient,
+                        amount = amount,
+                        discountOrCashback = 0.0,
+                        status = "FAILED",
+                        timestamp = System.currentTimeMillis(),
+                        tokenOrDetails = failureMsg,
+                        customerName = customerName,
+                        title = "$title Failed",
+                        createdAt = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()).format(Date())
+                    )
+                    refreshRemoteData(profile.id)
+                    val latestProfile = withContext(Dispatchers.IO) {
+                        activeDb?.userProfileDao()?.getProfile(profile.id)
+                    } ?: profile
+                    pushNotification(
+                        title = "Purchase Failed",
+                        body = "$title for $recipient could not be completed. Ref: $reference"
+                    )
                     _uiState.update {
                         it.copy(
                             isLoading = false,
-                            errorMessage = friendlyFailure(edgeResult.exceptionOrNull(), "Order failed.")
+                            profile = latestProfile,
+                            errorMessage = failureMsg,
+                            statusBanner = "Purchase failed",
+                            activeReceipt = failedTx
                         )
                     }
                     return@launch
@@ -2410,6 +2454,28 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                     statusBanner = "Developer API key generated and stored securely."
                 )
             }
+        }
+    }
+
+    fun setUseApiKeyForVtu(enabled: Boolean) {
+        val state = _uiState.value
+        val uid = state.profile?.id ?: return
+        if (enabled && state.developerApiKey.isBlank()) {
+            _uiState.update {
+                it.copy(errorMessage = "Generate a Developer API key first to use vtu-api.")
+            }
+            return
+        }
+        secureStorage.saveUseApiKeyForVtu(uid, enabled)
+        _uiState.update {
+            it.copy(
+                useApiKeyForVtu = enabled,
+                statusBanner = if (enabled) {
+                    "In-app VTU orders will now call vtu-api using your API key."
+                } else {
+                    "In-app VTU orders switched back to standard session checkout."
+                }
+            )
         }
     }
 

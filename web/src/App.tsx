@@ -44,8 +44,10 @@ import {
   SUPPORT_INFO,
 } from './lib/phone';
 import {
+  callVtuApiWithKey,
   checkEmailRegistered,
   clearSessionTokens,
+  detectVtuPurchaseFailure,
   EDGE_FUNCTIONS,
   EMAIL_ALREADY_REGISTERED_MSG,
   EMAIL_NOT_REGISTERED_MSG,
@@ -194,6 +196,7 @@ export function App() {
   const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
   const [avatarError, setAvatarError] = useState<string | null>(null);
   const [apiKey, setApiKey] = useState('');
+  const [useApiKeyForVtu, setUseApiKeyForVtu] = useState(false);
   const [webhookUrl, setWebhookUrl] = useState('');
   const [dailyCalls, setDailyCalls] = useState(0);
   const [topics, setTopics] = useState<ForumTopic[]>(DEFAULT_FORUM_TOPICS);
@@ -922,12 +925,52 @@ export function App() {
     // Fixed-price plans are priced strictly on the server from vtu_prices; send amount only for variable services.
     if (isVariableAmount) body.amount = p.amount;
 
-    const res = await gw(EDGE_FUNCTIONS.gsubzVtuServices, {
-      method: 'POST',
-      body,
-    });
-    if (!res.ok) {
-      return showToast(res.error ?? 'Order failed. Please try again.');
+    const res =
+      useApiKeyForVtu && apiKey.trim()
+        ? await callVtuApiWithKey(apiKey, body)
+        : await gw(EDGE_FUNCTIONS.gsubzVtuServices, {
+            method: 'POST',
+            body,
+          });
+    const failureMsg = detectVtuPurchaseFailure(res);
+    if (failureMsg) {
+      const failedTx: TransactionRecord = {
+        id: reference,
+        orderId: reference,
+        reference,
+        listKey: reference,
+        serviceType: p.serviceType,
+        provider: p.provider,
+        recipient: p.recipient,
+        amount: p.amount,
+        discountOrCashback: 0,
+        status: 'FAILED',
+        tokenOrDetails: failureMsg,
+        customerName: p.customerName,
+        title: `${p.title} Failed`,
+        createdAt: new Date().toLocaleString(),
+      };
+      if (user.id) {
+        const balRes = await gw<Array<{ wallet_balance?: number; cashback_balance?: number }>>(
+          '/rest/v1/users',
+          { query: { select: 'wallet_balance,cashback_balance', id: `eq.${user.id}` } },
+        );
+        const row = Array.isArray(balRes.data) ? balRes.data[0] : undefined;
+        if (row) {
+          setUser((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  walletBalance: typeof row.wallet_balance === 'number' ? row.wallet_balance : prev.walletBalance,
+                  cashbackBalance: typeof row.cashback_balance === 'number' ? row.cashback_balance : prev.cashbackBalance,
+                }
+              : prev,
+          );
+        }
+        await refreshHistoryFromDatabase(user.id);
+      }
+      setActiveReceipt(failedTx);
+      return showToast(failureMsg);
     }
 
     const tokenOrDetails = 'Delivered instantly via Dr Data';
@@ -1966,6 +2009,19 @@ export function App() {
           {page === 'forum' && user && (
             <DevForumView
               apiKey={apiKey}
+              useApiKeyForVtu={useApiKeyForVtu}
+              onToggleUseApiKeyForVtu={(enabled) => {
+                if (enabled && !apiKey.trim()) {
+                  showToast('Generate a Developer API key first to use vtu-api.');
+                  return;
+                }
+                setUseApiKeyForVtu(enabled);
+                showToast(
+                  enabled
+                    ? 'In-app VTU orders will now call vtu-api using your API key.'
+                    : 'In-app VTU orders switched back to standard session checkout.',
+                );
+              }}
               webhookUrl={webhookUrl}
               dailyCalls={dailyCalls}
               topics={topics}

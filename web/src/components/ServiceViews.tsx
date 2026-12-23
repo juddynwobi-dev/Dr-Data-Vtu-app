@@ -1289,6 +1289,8 @@ export const HistoryView: React.FC<{
 
 export const DevForumView: React.FC<{
   apiKey: string;
+  useApiKeyForVtu: boolean;
+  onToggleUseApiKeyForVtu: (enabled: boolean) => void;
   webhookUrl: string;
   dailyCalls: number;
   topics: ForumTopic[];
@@ -1300,6 +1302,8 @@ export const DevForumView: React.FC<{
   onToast: (msg: string) => void;
 }> = ({
   apiKey,
+  useApiKeyForVtu,
+  onToggleUseApiKeyForVtu,
   webhookUrl,
   dailyCalls,
   topics,
@@ -1388,6 +1392,64 @@ export const DevForumView: React.FC<{
             Save Webhook
           </button>
         </form>
+      </div>
+
+      <div className="rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-6 space-y-4">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2 font-bold">
+            <KeyRound className="w-4 h-4 text-brand" /> VTU API Endpoint
+          </div>
+          <p className="text-xs text-slate-500">
+            Use your generated API key as a Bearer token to call Dr Data VTU services directly.
+          </p>
+        </div>
+        <div className="flex items-center justify-between gap-2 rounded-xl bg-slate-100 dark:bg-navy-card px-4 py-3 font-mono text-xs">
+          <span className="break-all">https://ogqvphevsfqquevqzvga.supabase.co/functions/v1/vtu-api</span>
+          <button
+            type="button"
+            onClick={() => {
+              navigator.clipboard?.writeText('https://ogqvphevsfqquevqzvga.supabase.co/functions/v1/vtu-api');
+              onToast('VTU API endpoint copied');
+            }}
+            className="p-1.5 rounded-lg hover:bg-slate-200 dark:hover:bg-navy-outline shrink-0"
+            aria-label="Copy VTU API endpoint"
+          >
+            <Copy className="w-4 h-4" />
+          </button>
+        </div>
+        <pre className="rounded-xl bg-slate-100 dark:bg-navy-card p-3.5 text-[11px] font-mono overflow-x-auto whitespace-pre-wrap break-all">{`curl -X POST https://ogqvphevsfqquevqzvga.supabase.co/functions/v1/vtu-api \\
+  -H "Authorization: Bearer ${apiKey ? `${apiKey.slice(0, 10)}••••` : 'YOUR_API_KEY'}" \\
+  -H "Content-Type: application/json" \\
+  -d '{"service_type":"data","service_id":"mtn-data","plan":"mtn-1gb","provider":"MTN","recipient":"08031234567","reference":"DRD-1001"}'`}</pre>
+        <button
+          type="button"
+          onClick={() => {
+            const key = apiKey || 'YOUR_API_KEY';
+            const cmd = `curl -X POST https://ogqvphevsfqquevqzvga.supabase.co/functions/v1/vtu-api \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"service_type":"data","service_id":"mtn-data","plan":"mtn-1gb","provider":"MTN","recipient":"08031234567","reference":"DRD-1001"}'`;
+            navigator.clipboard?.writeText(cmd);
+            onToast('VTU API cURL copied');
+          }}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-navy-outline px-4 py-2 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-navy-card"
+        >
+          <Copy className="w-3.5 h-3.5" /> Copy cURL
+        </button>
+        <div className="pt-3 border-t border-slate-200 dark:border-navy-outline flex items-center justify-between gap-4">
+          <div>
+            <div className="text-sm font-semibold">Use API key for in-app VTU</div>
+            <div className="text-xs text-slate-500">
+              {apiKey
+                ? 'Routes data, airtime & bill orders through vtu-api with your key.'
+                : 'Generate an API key above to enable.'}
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            checked={Boolean(useApiKeyForVtu && apiKey)}
+            disabled={!apiKey}
+            onChange={(e) => onToggleUseApiKeyForVtu(e.target.checked)}
+            className="h-5 w-5 accent-brand cursor-pointer disabled:opacity-50"
+          />
+        </div>
       </div>
 
       <div className="rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-5 space-y-3">

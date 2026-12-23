@@ -1,16 +1,16 @@
 <table>
   <tr>
     <td>
-      <img src="web/public/dr-data-icon.png" alt="Dr Data Logo" width="112" height="112" />
-    </td>
-    <td>
       <h1>Dr Data</h1>
       <p><strong>Dr Data</strong> (<code>com.drdata.app</code>) is a Nigerian VTU and bills payment app available for <strong>Android</strong> (Kotlin &amp; Jetpack Compose) and <strong>Web</strong> (React, TypeScript &amp; Vite). It lets users buy data bundles, airtime, electricity tokens, cable TV subscriptions, and exam PINs from live pricing.</p>
+    </td>
+    <td>
+      <img src="web/public/dr-data-icon.png" alt="Dr Data Logo" width="220" height="220" />
     </td>
   </tr>
 </table>
 
-- **Current Version:** `10.0.0` (`versionCode = 11`)
+- **Current Version:** `11.0.0` (`versionCode = 12`)
 - **Application ID:** `com.drdata.app`
 - **Support:** `juddynwobi@gmail.com` • `07025070367`
 
@@ -45,12 +45,12 @@
 ```text
 .
 ├── app/                          # Native Android app (Kotlin + Jetpack Compose)
-│   ├── build.gradle.kts          # App config (versionName = "10.0.0", versionCode = 11)
+│   ├── build.gradle.kts          # App config (versionName = "11.0.0", versionCode = 12)
 │   └── src/main/
 │       ├── java/com/example/     # core/, data/, ui/, MainActivity.kt
 │       └── res/                  # Strings, themes, icons, drawables
 ├── web/                          # Companion React + TypeScript + Vite web app
-│   ├── package.json              # version = "10.0.0"
+│   ├── package.json              # version = "11.0.0"
 │   └── src/                      # App.tsx, components/, lib/
 ├── .github/workflows/
 │   └── build-apk.yml             # Automated Android build & GitHub Release workflow
@@ -96,12 +96,12 @@ npm run build
 
 ## Automated Releases (GitHub Actions)
 
-Pushing to any branch or creating a `v*` tag triggers `.github/workflows/build-apk.yml` (**Build & Release Dr Data v10.0.0**), which:
+Pushing to any branch or creating a `v*` tag triggers `.github/workflows/build-apk.yml` (**Build & Release Dr Data v11.0.0**), which:
 
-1. Reads `versionName` from `app/build.gradle.kts` (`10.0.0` → tag `v10.0.0`).
+1. Reads `versionName` from `app/build.gradle.kts` (`11.0.0` → tag `v11.0.0`).
 2. Builds the Android artifacts and generates `SHA256SUMS.txt`:
-   - If `KEYSTORE_BASE64`, `STORE_PASSWORD`, and `KEY_PASSWORD` are configured under **Settings → Secrets and variables → Actions**, it builds and attaches a **signed release APK** (`Dr-Data-v10.0.0.apk`) and **AAB** (`Dr-Data-v10.0.0.aab`).
-   - Otherwise, it builds and attaches an installable **debug APK** (`Dr-Data-v10.0.0-debug.apk`).
+   - If `KEYSTORE_BASE64`, `STORE_PASSWORD`, and `KEY_PASSWORD` are configured under **Settings → Secrets and variables → Actions**, it builds and attaches a **signed release APK** (`Dr-Data-v11.0.0.apk`) and **AAB** (`Dr-Data-v11.0.0.aab`).
+   - Otherwise, it builds and attaches an installable **debug APK** (`Dr-Data-v11.0.0-debug.apk`).
 3. Uploads workflow artifacts and creates/updates the corresponding **GitHub Release**.
 
 ---

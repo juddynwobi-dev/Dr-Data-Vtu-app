@@ -61,6 +61,13 @@ class SecureStorage(context: Context) {
     fun getWebhookUrl(userId: String): String =
         prefs.getString("webhook_url_$userId", "") ?: ""
 
+    fun saveUseApiKeyForVtu(userId: String, enabled: Boolean) {
+        prefs.edit().putBoolean("use_api_key_vtu_$userId", enabled).apply()
+    }
+
+    fun getUseApiKeyForVtu(userId: String): Boolean =
+        prefs.getBoolean("use_api_key_vtu_$userId", false)
+
     fun saveSessionTokens(accessToken: String?, refreshToken: String?, userId: String?, email: String?) {
         prefs.edit()
             .putString("sb_access_token", accessToken)

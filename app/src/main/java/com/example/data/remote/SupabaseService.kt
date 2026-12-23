@@ -159,6 +159,7 @@ object EdgeFunctions {
     const val FLUTTERWAVE_WEBHOOK = "/functions/v1/Flutterwave--webhook"
     const val GENERATE_API_KEY = "/functions/v1/Generate-api-key"
     const val GSUBZ_VTU_SERVICES = "/functions/v1/Gsubz-VTU-Services"
+    const val VTU_API = "/functions/v1/vtu-api"
 
     // Full endpoint URLs (Flutterwave--webhook is configured server-to-server in Flutterwave)
     const val CREATE_DYNAMIC_ACCOUNT_URL = "$BASE/Create-Dynamic-Account"
@@ -167,6 +168,7 @@ object EdgeFunctions {
     const val FLUTTERWAVE_WEBHOOK_URL = "$BASE/Flutterwave--webhook"
     const val GENERATE_API_KEY_URL = "$BASE/Generate-api-key"
     const val GSUBZ_VTU_SERVICES_URL = "$BASE/Gsubz-VTU-Services"
+    const val VTU_API_URL = "$BASE/vtu-api"
 }
 
 /**
@@ -1090,10 +1092,190 @@ object SupabaseService {
             method = "POST",
             body = payload
         )
-        if (!resp.isSuccessful) {
-            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Order failed. Please try again."))
+        val failureMessage = detectVtuPurchaseFailure(resp.body, resp.code, resp.isSuccessful)
+        if (failureMessage != null) {
+            throw GatewayException(resp.code, failureMessage)
         }
         resp.body
+    }
+
+    /**
+     * Call the public vtu-api Edge Function directly using the user's generated API key
+     * (never substituting the user's login JWT).
+     */
+    suspend fun invokeVtuApiWithKey(apiKey: String, payload: JsonObject): Result<String> = runCatching {
+        val cleanKey = apiKey.trim()
+        require(cleanKey.isNotEmpty()) { "Generate a Developer API key first." }
+        val resp = withContext(Dispatchers.IO) {
+            val requestBody = payload.toString().toRequestBody(JSON_MEDIA_TYPE)
+            val request = Request.Builder()
+                .url(EdgeFunctions.VTU_API_URL)
+                .header("Authorization", "Bearer $cleanKey")
+                .header("Content-Type", "application/json")
+                .post(requestBody)
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                GatewayResponse(response.code, raw)
+            }
+        }
+        val failureMessage = detectVtuPurchaseFailure(resp.body, resp.code, resp.isSuccessful)
+        if (failureMessage != null) {
+            throw GatewayException(resp.code, failureMessage)
+        }
+        resp.body
+    }
+
+    private fun detectVtuPurchaseFailure(rawBody: String, statusCode: Int, isHttpOk: Boolean): String? {
+        val lowerRaw = rawBody.lowercase()
+        val providerBalanceKeywords = listOf(
+            "insufficient",
+            "low balance",
+            "balance too low",
+            "not enough",
+            "empty balance",
+            "merchant balance",
+            "provider balance",
+            "api balance",
+            "vendor balance",
+            "reseller balance",
+            "admin wallet",
+            "wallet balance",
+            "gsubz",
+            "fund your",
+            "please fund",
+            "top up",
+            "top-up",
+            "no fund",
+            "out of fund"
+        )
+        val failureStatusTokens = setOf(
+            "failed", "fail", "error", "declined", "rejected", "cancelled", "canceled",
+            "reversed", "refunded", "unsuccessful", "insufficient", "transaction_failed",
+            "order_failed", "low_balance", "api_error"
+        )
+
+        fun formatPurchaseFailure(rawReason: String?): String {
+            val cleaned = sanitizeServerMessage(rawReason)?.trim().orEmpty()
+            val lower = cleaned.lowercase()
+            if (cleaned.isBlank() ||
+                providerBalanceKeywords.any { lower.contains(it) } ||
+                lower.contains("gsubz") ||
+                lower.contains("provider") ||
+                lower.contains("upstream") ||
+                lower.contains("insufficient")
+            ) {
+                return "Purchase failed. Please try again later."
+            }
+            return if (lower.startsWith("purchase failed")) cleaned else "Purchase failed: $cleaned"
+        }
+
+        fun inspectObject(obj: JsonObject, depth: Int): String? {
+            if (depth > 4) return null
+
+            val successFlag = obj["success"] as? JsonPrimitive
+            if (successFlag != null && successFlag.booleanOrNull == false) {
+                return extractErrorMessage(obj.toString()) ?: "failed"
+            }
+            val okFlag = obj["ok"] as? JsonPrimitive
+            if (okFlag != null && okFlag.booleanOrNull == false) {
+                return extractErrorMessage(obj.toString()) ?: "failed"
+            }
+
+            val statusEl = obj["status"]
+            if (statusEl is JsonPrimitive) {
+                val statusStr = statusEl.contentOrNull?.trim()?.lowercase().orEmpty()
+                if (statusStr in failureStatusTokens ||
+                    statusStr.contains("failed") ||
+                    statusStr.contains("insufficient") ||
+                    statusStr.contains("unsuccessful") ||
+                    statusStr.contains("error")
+                ) {
+                    return extractErrorMessage(obj.toString()) ?: statusStr
+                }
+            }
+
+            val codeEl = obj["code"]
+            if (codeEl is JsonPrimitive) {
+                val numCode = codeEl.contentOrNull?.trim()?.toIntOrNull()
+                val codeStr = codeEl.contentOrNull?.trim()?.lowercase().orEmpty()
+                if ((numCode != null && numCode >= 400) || codeStr in failureStatusTokens) {
+                    return extractErrorMessage(obj.toString()) ?: codeStr
+                }
+            }
+
+            val errorEl = obj["error"]
+            when (errorEl) {
+                is JsonPrimitive -> {
+                    val content = errorEl.contentOrNull?.trim().orEmpty()
+                    val lower = content.lowercase()
+                    if (errorEl.booleanOrNull == true ||
+                        (content.isNotBlank() && lower != "null" && lower != "false" && lower != "none" && lower != "0")
+                    ) {
+                        return content
+                    }
+                }
+                is JsonObject -> if (errorEl.isNotEmpty()) {
+                    return extractErrorMessage(errorEl.toString()) ?: "error"
+                }
+                else -> Unit
+            }
+
+            val textKeys = listOf(
+                "description", "response_description", "message", "msg",
+                "reason", "detail", "details", "error_description",
+                "error_message", "api_response"
+            )
+            for (k in textKeys) {
+                val prim = obj[k] as? JsonPrimitive ?: continue
+                val text = prim.contentOrNull?.trim().orEmpty()
+                if (text.isBlank()) continue
+                val lower = text.lowercase()
+                if (providerBalanceKeywords.any { lower.contains(it) } ||
+                    lower.contains("purchase failed") ||
+                    lower.contains("transaction failed") ||
+                    lower.contains("order failed") ||
+                    lower.contains("unable to process") ||
+                    lower.contains("unable to complete")
+                ) {
+                    return text
+                }
+            }
+
+            val nestedKeys = listOf("data", "response", "result", "gsubz", "provider_response", "upstream")
+            for (k in nestedKeys) {
+                val nested = obj[k] as? JsonObject ?: continue
+                val nestedFail = inspectObject(nested, depth + 1)
+                if (nestedFail != null) return nestedFail
+            }
+            return null
+        }
+
+        if (!isHttpOk) {
+            if (isRlsErrorText(rawBody, statusCode)) {
+                Log.w(TAG, "RLS/permission error on Gsubz-VTU-Services (HTTP $statusCode): ${extractErrorMessage(rawBody) ?: rawBody.take(200)}")
+                return "Purchase failed. Please try again later."
+            }
+            val parsedReason = extractErrorMessage(rawBody)
+                ?: parseJsonObject(rawBody)?.let { inspectObject(it, 0) }
+                ?: if (providerBalanceKeywords.any { lowerRaw.contains(it) }) "insufficient" else null
+            return formatPurchaseFailure(parsedReason)
+        }
+
+        val root = parseJsonObject(rawBody)
+        if (root != null) {
+            val detected = inspectObject(root, 0)
+            if (detected != null) {
+                return formatPurchaseFailure(detected)
+            }
+        } else if (providerBalanceKeywords.any { lowerRaw.contains(it) } ||
+            lowerRaw.contains("transaction failed") ||
+            lowerRaw.contains("order failed") ||
+            lowerRaw.contains("purchase failed")
+        ) {
+            return "Purchase failed. Please try again later."
+        }
+        return null
     }
 
     suspend fun invokeCreatePermanentAccount(

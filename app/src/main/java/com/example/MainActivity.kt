@@ -360,6 +360,7 @@ private fun DrDataRoot(viewModel: DrDataViewModel) {
                                 DevForumScreen(
                                     state = state,
                                     onGenerateApiKey = viewModel::generateApiKey,
+                                    onToggleUseApiKeyForVtu = viewModel::setUseApiKeyForVtu,
                                     onSaveWebhook = viewModel::saveWebhookUrl,
                                     onSelectCategory = viewModel::selectForumCategory,
                                     onToggleLike = viewModel::toggleForumLike,

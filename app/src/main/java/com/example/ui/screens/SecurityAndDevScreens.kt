@@ -91,6 +91,7 @@ import coil.compose.AsyncImage
 import com.example.core.PhoneUtils
 import com.example.core.ProviderCatalog
 import com.example.core.SupportInfo
+import com.example.data.remote.EdgeFunctions
 import com.example.ui.components.ChangePinDialog
 import com.example.ui.components.CustomerSupportCard
 import com.example.ui.components.NetworkCircleLogo
@@ -921,6 +922,7 @@ private fun ActionTile(
 fun DevForumScreen(
     state: DrDataUiState,
     onGenerateApiKey: () -> Unit,
+    onToggleUseApiKeyForVtu: (Boolean) -> Unit,
     onSaveWebhook: (String) -> Unit,
     onSelectCategory: (String) -> Unit,
     onToggleLike: (String) -> Unit,
@@ -1043,6 +1045,104 @@ fun DevForumScreen(
                         modifier = Modifier.fillMaxWidth().testTag("webhook_url_input"),
                         shape = RoundedCornerShape(12.dp)
                     )
+                }
+            }
+        }
+
+        // VTU API Endpoint Card
+        item {
+            val endpointUrl = EdgeFunctions.VTU_API_URL
+            val sampleKeyDisplay = if (state.developerApiKey.isBlank()) "YOUR_API_KEY" else state.developerApiKey.take(10) + "••••"
+            val sampleKeyCopy = if (state.developerApiKey.isBlank()) "YOUR_API_KEY" else state.developerApiKey
+            val curlDisplay = buildString {
+                appendLine("curl -X POST $endpointUrl \\")
+                appendLine("  -H \"Authorization: Bearer $sampleKeyDisplay\" \\")
+                appendLine("  -H \"Content-Type: application/json\" \\")
+                append("  -d '{\"service_type\":\"data\",\"service_id\":\"mtn-data\",\"plan\":\"mtn-1gb\",\"provider\":\"MTN\",\"recipient\":\"08031234567\",\"reference\":\"DRD-1001\"}'")
+            }
+            val curlCopy = curlDisplay.replace(sampleKeyDisplay, sampleKeyCopy)
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Filled.Key, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                        Text("VTU API Endpoint", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    }
+                    Text(
+                        "Use your generated API key as a Bearer token to call Dr Data VTU services directly.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                endpointUrl,
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = { copyText(context, "VTU API Endpoint", endpointUrl) },
+                                modifier = Modifier.testTag("copy_vtu_api_url_btn")
+                            ) {
+                                Icon(Icons.Filled.ContentCopy, contentDescription = "Copy VTU API endpoint", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                    ) {
+                        Text(
+                            curlDisplay,
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.fillMaxWidth().padding(12.dp)
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { copyText(context, "VTU API cURL", curlCopy) },
+                        modifier = Modifier.testTag("copy_vtu_api_curl_btn")
+                    ) {
+                        Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Copy cURL")
+                    }
+                    HorizontalDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                "Use API key for in-app VTU",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                if (state.developerApiKey.isBlank()) "Generate an API key above to enable."
+                                else "Routes data, airtime & bill orders through vtu-api with your key.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = state.useApiKeyForVtu && state.developerApiKey.isNotBlank(),
+                            onCheckedChange = onToggleUseApiKeyForVtu,
+                            enabled = state.developerApiKey.isNotBlank(),
+                            modifier = Modifier.testTag("use_api_key_vtu_switch")
+                        )
+                    }
                 }
             }
         }
