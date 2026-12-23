@@ -16,20 +16,28 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 
 class SecureStorage(context: Context) {
-    private val prefs: SharedPreferences = try {
-        val masterKey = MasterKey.Builder(context.applicationContext)
-            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-            .build()
-        EncryptedSharedPreferences.create(
-            context.applicationContext,
-            "dr_data_secure_prefs",
-            masterKey,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-        )
-    } catch (_: Throwable) {
-        // Fallback strictly for headless JVM/Robolectric unit tests lacking AndroidKeyStore
-        context.applicationContext.getSharedPreferences("dr_data_fallback_prefs", Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs: SharedPreferences by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        try {
+            val masterKey = MasterKey.Builder(appContext)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            EncryptedSharedPreferences.create(
+                appContext,
+                "dr_data_secure_prefs",
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+        } catch (_: Throwable) {
+            // Fallback strictly for headless JVM/Robolectric unit tests lacking AndroidKeyStore
+            appContext.getSharedPreferences("dr_data_fallback_prefs", Context.MODE_PRIVATE)
+        }
+    }
+
+    /** Call from a background thread (Dispatchers.IO) during startup to warm Keystore off the UI thread. */
+    fun warmUp() {
+        prefs
     }
 
     fun saveDeveloperApiKey(userId: String, apiKey: String) {
@@ -64,11 +72,18 @@ class SecureStorage(context: Context) {
     fun getLastUserId(): String? = prefs.getString("sb_user_id", null)
     fun getLastEmail(): String? = prefs.getString("sb_email", null)
 
+    fun saveSessionSignInTimestamp(timestampMs: Long) {
+        prefs.edit().putLong(KEY_SIGNED_IN_AT_MS, timestampMs).apply()
+    }
+
+    fun getSessionSignInTimestamp(): Long = prefs.getLong(KEY_SIGNED_IN_AT_MS, 0L)
+
     fun clearSession() {
         prefs.edit()
             .remove("sb_access_token")
             .remove("sb_refresh_token")
             .remove("sb_user_id")
+            .remove(KEY_SIGNED_IN_AT_MS)
             .apply()
     }
 
@@ -82,6 +97,9 @@ class SecureStorage(context: Context) {
         if (prefs.contains("dark_mode")) prefs.getBoolean("dark_mode", false) else null
 
     companion object {
+        const val SESSION_MAX_AGE_MS = 3L * 60L * 60L * 1000L // 3 hours
+        private const val KEY_SIGNED_IN_AT_MS = "sb_signed_in_at_ms"
+
         fun sha256Hex(input: String): String {
             val md = MessageDigest.getInstance("SHA-256")
             return md.digest(input.toByteArray(Charsets.UTF_8))

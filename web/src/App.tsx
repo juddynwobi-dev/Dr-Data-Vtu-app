@@ -111,11 +111,23 @@ const hasActivePermanentAccount = (u: UserState | null | undefined): boolean =>
       u.permAccountNumber.trim() !== '—',
   );
 
+const SESSION_MAX_AGE_MS = 3 * 60 * 60 * 1000; // 3 hours
+const SESSION_EXPIRED_MSG = 'Your session expired after 3 hours. Please sign in again.';
+
 export function App() {
   const [darkMode, setDarkMode] = useState(false);
   const [stage, setStage] = useState<'auth' | 'create_pin' | 'enter_pin' | 'app'>('auth');
+  const [sessionSignedInAt, setSessionSignedInAt] = useState<number | null>(null);
   const [authMode, setAuthMode] = useState<
-    'login' | 'signin_otp' | 'signup' | 'signup_otp' | 'forgot' | 'forgot_otp' | 'reset_password'
+    | 'login'
+    | 'signin_otp'
+    | 'signup'
+    | 'signup_otp'
+    | 'forgot'
+    | 'forgot_otp'
+    | 'reset_password'
+    | 'change_email'
+    | 'change_email_otp'
   >('login');
   const [page, setPage] = useState<Page>('home');
   const [billsTab, setBillsTab] = useState<'electricity' | 'cable' | 'education'>('electricity');
@@ -140,6 +152,12 @@ export function App() {
   const [otpInfo, setOtpInfo] = useState<string | null>(null);
   const [recoveryAccessToken, setRecoveryAccessToken] = useState<string | null>(null);
   const [recoveryRefreshToken, setRecoveryRefreshToken] = useState<string | null>(null);
+  const [newChangeEmail, setNewChangeEmail] = useState('');
+  const [changeEmailToken, setChangeEmailToken] = useState<string | null>(null);
+  const [changeEmailRequiresBoth, setChangeEmailRequiresBoth] = useState(false);
+  const [changeEmailOldVerified, setChangeEmailOldVerified] = useState(false);
+  const [changeEmailOldCode, setChangeEmailOldCode] = useState('');
+  const [changeEmailNewCode, setChangeEmailNewCode] = useState('');
   const [pendingSignIn, setPendingSignIn] = useState<{
     accessToken: string;
     refreshToken: string | null;
@@ -190,6 +208,52 @@ export function App() {
   useEffect(() => {
     setHeaderAvatarFailed(false);
   }, [user?.avatarUrl]);
+
+  useEffect(() => {
+    if (stage === 'auth' || sessionSignedInAt === null) return;
+
+    const expireToSignIn = () => {
+      void gw('/auth/v1/logout', { method: 'POST', skipRefresh: true }).catch(() => undefined);
+      clearSessionTokens();
+      setSessionSignedInAt(null);
+      setRecoveryAccessToken(null);
+      setRecoveryRefreshToken(null);
+      setPendingSignIn(null);
+      setChangeEmailToken(null);
+      setTransactionPinHash('');
+      setTransactions([]);
+      setHistoryError(null);
+      setPinError(null);
+      setLocked(false);
+      setDrawerOpen(false);
+      setActiveReceipt(null);
+      setUser(null);
+      setAuthMode('login');
+      setStage('auth');
+      setToast(SESSION_EXPIRED_MSG);
+    };
+
+    const elapsed = Math.max(0, Date.now() - sessionSignedInAt);
+    const remaining = SESSION_MAX_AGE_MS - elapsed;
+    if (remaining <= 0) {
+      expireToSignIn();
+      return;
+    }
+
+    const timer = window.setTimeout(expireToSignIn, remaining);
+    const checkNow = () => {
+      if (Date.now() - sessionSignedInAt >= SESSION_MAX_AGE_MS) {
+        expireToSignIn();
+      }
+    };
+    window.addEventListener('focus', checkNow);
+    document.addEventListener('visibilitychange', checkNow);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('focus', checkNow);
+      document.removeEventListener('visibilitychange', checkNow);
+    };
+  }, [stage, sessionSignedInAt]);
 
   const refreshHistoryFromDatabase = useCallback(async (userId: string) => {
     setIsLoadingHistory(true);
@@ -371,7 +435,8 @@ export function App() {
       setStage('auth');
       return;
     }
-    setStage(result.pinHash ? 'enter_pin' : 'create_pin');
+    setSessionSignedInAt(Date.now());
+    setStage(result.pinHash ? 'app' : 'create_pin');
   };
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
@@ -441,6 +506,124 @@ export function App() {
       setNewResetPassword('');
       setConfirmResetPassword('');
       await enterSignedInUser(userObj, otpEmail);
+      return;
+    }
+
+    if (authMode === 'change_email') {
+      const cleanOld = email.trim().toLowerCase();
+      const cleanNew = newChangeEmail.trim().toLowerCase();
+      if (!cleanOld.includes('@')) {
+        setAuthEmailError('Enter your current email address.');
+        return showToast('Enter your current email address.');
+      }
+      if (password.length < 6) {
+        return showToast('Enter your password (min 6 characters) to confirm it is you.');
+      }
+      if (!cleanNew.includes('@')) {
+        return showToast('Enter a valid new email address.');
+      }
+      if (cleanNew === cleanOld) {
+        return showToast('New email address must be different from your current email.');
+      }
+      setAuthLoading(true);
+      const exists = await checkEmailRegistered(cleanOld);
+      if (exists === false) {
+        setAuthLoading(false);
+        setAuthEmailError(EMAIL_NOT_REGISTERED_MSG);
+        return showToast(EMAIL_NOT_REGISTERED_MSG);
+      }
+      const loginRes = await gw<GatewayAuthResponse>('/auth/v1/token', {
+        method: 'POST',
+        query: { grant_type: 'password' },
+        body: { email: cleanOld, password },
+        accessToken: '',
+      });
+      if (!loginRes.ok || !loginRes.data?.access_token) {
+        setAuthLoading(false);
+        return showToast(loginRes.error ?? 'Current email or password is incorrect.');
+      }
+      const tempToken = loginRes.data.access_token;
+      const reqRes = await gw<GatewayUser>('/auth/v1/user', {
+        method: 'PUT',
+        body: { email: cleanNew },
+        accessToken: tempToken,
+      });
+      setAuthLoading(false);
+      if (!reqRes.ok) {
+        const msg = isAlreadyRegisteredError(reqRes.rawText)
+          ? EMAIL_ALREADY_REGISTERED_MSG
+          : reqRes.error ?? 'Could not start email change.';
+        return showToast(msg);
+      }
+      const infoMsg = String(reqRes.data?.msg ?? reqRes.data?.message ?? '').toLowerCase();
+      const both = infoMsg.includes('both') || infoMsg.includes('each') || infoMsg.includes('two');
+      setChangeEmailToken(tempToken);
+      setChangeEmailRequiresBoth(both);
+      setChangeEmailOldVerified(false);
+      setChangeEmailOldCode('');
+      setChangeEmailNewCode('');
+      setOtpEmail(cleanOld);
+      setOtpNonce((n) => n + 1);
+      setOtpError(null);
+      setOtpInfo(
+        both
+          ? `Enter the codes sent to both ${cleanOld} and ${cleanNew}.`
+          : `Enter the verification code sent to ${cleanNew}.`,
+      );
+      setAuthMode('change_email_otp');
+      return;
+    }
+
+    if (authMode === 'change_email_otp') {
+      const cleanOld = otpEmail;
+      const cleanNew = newChangeEmail.trim().toLowerCase();
+      const oldDigits = changeEmailOldCode.replace(/\D/g, '');
+      const newDigits = changeEmailNewCode.replace(/\D/g, '');
+      if (changeEmailRequiresBoth && !changeEmailOldVerified && (oldDigits.length < 6 || oldDigits.length > 10)) {
+        return setOtpError(`Enter the 6–10 digit code sent to ${cleanOld}.`);
+      }
+      if (newDigits.length < 6 || newDigits.length > 10) {
+        return setOtpError(`Enter the 6–10 digit code sent to ${cleanNew}.`);
+      }
+      setOtpLoading(true);
+      setOtpError(null);
+      if (changeEmailRequiresBoth && !changeEmailOldVerified) {
+        const rOld = await gw('/auth/v1/verify', {
+          method: 'POST',
+          body: { type: 'email_change', email: cleanOld, token: oldDigits },
+          accessToken: '',
+        });
+        if (!rOld.ok) {
+          setOtpLoading(false);
+          return setOtpError(`Old email code: ${rOld.error ?? 'Incorrect or expired code.'}`);
+        }
+        setChangeEmailOldVerified(true);
+      }
+      const rNew = await gw('/auth/v1/verify', {
+        method: 'POST',
+        body: { type: 'email_change', email: cleanNew, token: newDigits },
+        accessToken: '',
+      });
+      if (!rNew.ok) {
+        setOtpLoading(false);
+        return setOtpError(rNew.error ?? 'Incorrect or expired code.');
+      }
+      const refreshed = changeEmailToken
+        ? await gw<GatewayUser>('/auth/v1/user', { method: 'GET', accessToken: changeEmailToken })
+        : null;
+      const confirmedEmail = refreshed?.data?.email || cleanNew;
+      setOtpLoading(false);
+      setChangeEmailToken(null);
+      setChangeEmailRequiresBoth(false);
+      setChangeEmailOldVerified(false);
+      setChangeEmailOldCode('');
+      setChangeEmailNewCode('');
+      setNewChangeEmail('');
+      setPassword('');
+      setEmail(confirmedEmail);
+      setOtpInfo(`Email updated to ${confirmedEmail}. Sign in with your new email.`);
+      setAuthMode('login');
+      showToast(`Email updated to ${confirmedEmail}`);
       return;
     }
 
@@ -947,6 +1130,10 @@ export function App() {
                 ? 'We will send a verification code to your email.'
                 : authMode === 'forgot_otp'
                 ? 'Enter your recovery code to continue.'
+                : authMode === 'change_email'
+                ? 'Verify your account to update your email address.'
+                : authMode === 'change_email_otp'
+                ? 'Enter the code sent to confirm your new email.'
                 : 'Choose a strong new password for your account.'}
             </p>
           </div>
@@ -964,6 +1151,10 @@ export function App() {
                 ? 'Reset Password'
                 : authMode === 'forgot_otp'
                 ? 'Enter Reset Code'
+                : authMode === 'change_email'
+                ? 'Change Email'
+                : authMode === 'change_email_otp'
+                ? 'Verify Email Change'
                 : 'Choose a New Password'}
             </h2>
           {authMode === 'signin_otp' ? (
@@ -1032,6 +1223,66 @@ export function App() {
                 {authLoading ? 'Saving...' : 'Save New Password'}
               </button>
             </form>
+          ) : authMode === 'change_email_otp' ? (
+            <form onSubmit={handleAuthSubmit} className="space-y-3.5">
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {changeEmailRequiresBoth
+                  ? `Enter the codes sent to ${otpEmail} and ${newChangeEmail.trim().toLowerCase()}.`
+                  : `Enter the 6 to 10 digit code sent to ${newChangeEmail.trim().toLowerCase()}.`}
+              </p>
+              {changeEmailRequiresBoth && !changeEmailOldVerified && (
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={10}
+                  value={changeEmailOldCode}
+                  onChange={(e) => setChangeEmailOldCode(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                  placeholder="Code sent to current email"
+                  className="w-full rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-4 py-3 text-sm font-mono tracking-widest"
+                />
+              )}
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={10}
+                value={changeEmailNewCode}
+                onChange={(e) => setChangeEmailNewCode(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                placeholder="Code sent to new email"
+                className="w-full rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-4 py-3 text-sm font-mono tracking-widest"
+              />
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  disabled={otpLoading}
+                  onClick={async () => {
+                    const cleanNew = newChangeEmail.trim().toLowerCase();
+                    if (!cleanNew) return;
+                    setOtpLoading(true);
+                    setOtpError(null);
+                    const res = await gw('/auth/v1/resend', {
+                      method: 'POST',
+                      body: { type: 'email_change', email: cleanNew },
+                      accessToken: '',
+                    });
+                    setOtpLoading(false);
+                    if (!res.ok) return setOtpError(res.error ?? 'Could not resend code.');
+                    setOtpInfo('A new confirmation code was sent.');
+                  }}
+                  className="text-xs text-brand font-semibold hover:underline disabled:opacity-50"
+                >
+                  Resend code
+                </button>
+              </div>
+              {otpError && <p className="text-xs font-medium text-red-500">{otpError}</p>}
+              {otpInfo && <p className="text-xs font-medium text-brand">{otpInfo}</p>}
+              <button
+                type="submit"
+                disabled={otpLoading}
+                className="w-full rounded-xl bg-brand hover:bg-brand-dark disabled:opacity-50 text-white py-3 text-sm font-semibold transition"
+              >
+                {otpLoading ? 'Verifying...' : 'Verify & Update Email'}
+              </button>
+            </form>
           ) : (
           <form
             onSubmit={handleAuthSubmit}
@@ -1053,15 +1304,31 @@ export function App() {
                   setEmail(e.target.value);
                   if (authEmailError) setAuthEmailError(null);
                 }}
-                placeholder="Email address"
+                placeholder={authMode === 'change_email' ? 'Current email address' : 'Email address'}
                 className={`w-full rounded-xl border bg-transparent px-4 py-3 text-sm ${
-                  authEmailError && (authMode === 'signup' || authMode === 'forgot')
+                  authEmailError && (authMode === 'signup' || authMode === 'forgot' || authMode === 'change_email')
                     ? 'border-red-500'
                     : 'border-slate-300 dark:border-navy-outline'
                 }`}
               />
-              {authEmailError && (authMode === 'signup' || authMode === 'forgot') && (
+              {authEmailError && (authMode === 'signup' || authMode === 'forgot' || authMode === 'change_email') && (
                 <p className="text-xs font-medium text-red-500 mt-1">{authEmailError}</p>
+              )}
+              {authMode === 'login' && (
+                <div className="flex justify-end mt-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthEmailError(null);
+                      setOtpError(null);
+                      setOtpInfo(null);
+                      setAuthMode('change_email');
+                    }}
+                    className="text-xs text-brand font-semibold hover:underline"
+                  >
+                    Change email?
+                  </button>
+                </div>
               )}
             </div>
             {authMode === 'signup' && (
@@ -1119,6 +1386,18 @@ export function App() {
                 )}
               </div>
             )}
+            {authMode === 'change_email' && (
+              <input
+                type="email"
+                value={newChangeEmail}
+                onChange={(e) => setNewChangeEmail(e.target.value)}
+                placeholder="New email address"
+                className="w-full rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-4 py-3 text-sm"
+              />
+            )}
+            {authMode === 'login' && otpInfo && (
+              <p className="text-xs font-medium text-brand">{otpInfo}</p>
+            )}
             <button
               type="submit"
               disabled={authLoading}
@@ -1130,6 +1409,8 @@ export function App() {
                 ? 'Sign In'
                 : authMode === 'signup'
                 ? 'Create Account'
+                : authMode === 'change_email'
+                ? 'Send Verification Code'
                 : 'Send Reset Code'}
             </button>
           </form>
@@ -1168,6 +1449,13 @@ export function App() {
                 type="button"
                 onClick={() => {
                   setPendingSignIn(null);
+                  setChangeEmailToken(null);
+                  setChangeEmailRequiresBoth(false);
+                  setChangeEmailOldVerified(false);
+                  setChangeEmailOldCode('');
+                  setChangeEmailNewCode('');
+                  setOtpError(null);
+                  setAuthEmailError(null);
                   setAuthMode('login');
                 }}
                 className="text-brand font-bold hover:underline"
@@ -1176,6 +1464,11 @@ export function App() {
               </button>
             )}
           </div>
+          {(authMode === 'login' || authMode === 'signup') && (
+            <p className="text-center text-[11px] text-slate-400 dark:text-slate-500 pt-1">
+              {SUPPORT_INFO.footer}
+            </p>
+          )}
           </div>
         </div>
         {toast && <ToastBanner message={toast} />}
@@ -1807,6 +2100,7 @@ export function App() {
                 });
                 if (!res.ok) return showToast(res.error ?? 'Could not delete account.');
                 clearSessionTokens();
+                setSessionSignedInAt(null);
                 setRecoveryAccessToken(null);
                 setRecoveryRefreshToken(null);
                 setTransactionPinHash('');
@@ -1821,6 +2115,7 @@ export function App() {
               onLogout={async () => {
                 await gw('/auth/v1/logout', { method: 'POST', skipRefresh: true });
                 clearSessionTokens();
+                setSessionSignedInAt(null);
                 setRecoveryAccessToken(null);
                 setRecoveryRefreshToken(null);
                 setTransactionPinHash('');

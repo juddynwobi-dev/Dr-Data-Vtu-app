@@ -88,13 +88,13 @@ object PhoneUtils {
 }
 
 object SupportInfo {
-    const val EMAIL = "support@drdata.ng"
+    const val EMAIL = "juddynwobi@gmail.com"
     const val EMAIL_SUBJECT = "Dr Data App Support Request"
     const val PHONE_DISPLAY = "07025070367"
     const val PHONE_INTL = "+2347025070367"
     const val WHATSAPP_URL =
         "https://wa.me/2347025070367?text=Hello%20Dr%20Data%20Support%2C%20I%20need%20assistance."
-    const val APP_VERSION = "Dr Data • Version 8.0.0"
+    const val APP_VERSION = "Dr Data • Version 9.0.0"
 
     fun mailtoUri(): Uri = Uri.parse(
         "mailto:$EMAIL?subject=${Uri.encode(EMAIL_SUBJECT)}"

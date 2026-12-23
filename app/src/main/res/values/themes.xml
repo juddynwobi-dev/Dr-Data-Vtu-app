@@ -1,5 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.DrData" parent="android:Theme.DeviceDefault.NoActionBar" />
-    <style name="Theme.MyApplication" parent="android:Theme.DeviceDefault.NoActionBar" />
+    <style name="Theme.DrData" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">@color/dr_data_navy_bg</item>
+        <item name="android:statusBarColor">@color/dr_data_navy_bg</item>
+        <item name="android:navigationBarColor">@color/dr_data_navy_bg</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+    <style name="Theme.MyApplication" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">@color/dr_data_navy_bg</item>
+    </style>
 </resources>

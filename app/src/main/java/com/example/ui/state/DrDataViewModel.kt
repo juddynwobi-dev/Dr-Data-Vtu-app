@@ -6,7 +6,10 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
+import android.os.Build
+import java.io.ByteArrayInputStream
 import java.io.File
+import kotlin.math.roundToInt
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.CablePlan
@@ -47,13 +50,7 @@ import java.util.UUID
 
 class DrDataViewModel(application: Application) : AndroidViewModel(application) {
     private val secureStorage = SecureStorage(application)
-    private val _uiState = MutableStateFlow(
-        DrDataUiState(
-            isLiveBackend = SupabaseService.isLiveConfigured,
-            darkModeOverride = secureStorage.getDarkModeOverride(),
-            securityWarning = SecurityGuards.detectInstrumentationRisk()
-        )
-    )
+    private val _uiState = MutableStateFlow(DrDataUiState())
     val uiState: StateFlow<DrDataUiState> = _uiState.asStateFlow()
 
     private var dbJobs: List<Job> = emptyList()
@@ -64,50 +61,104 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
     private var pendingSignInEmail: String = ""
     private var pendingSignInName: String = ""
     private var pendingSignInPhone: String = ""
+    private var authEmailChangeToken: String? = null
+    private var authEmailChangeOldEmail: String = ""
+    private var sessionExpiryJob: Job? = null
+    @Volatile
+    private var activeSessionSignedInAtMs: Long = 0L
 
     init {
-        SupabaseService.attachTokenStore(object : TokenStore {
-            override fun getAccessToken(): String? = secureStorage.getAccessToken()
-            override fun getRefreshToken(): String? = secureStorage.getRefreshToken()
-            override fun saveTokens(accessToken: String, refreshToken: String?) {
-                secureStorage.saveSessionTokens(
-                    accessToken = accessToken,
-                    refreshToken = refreshToken ?: secureStorage.getRefreshToken(),
-                    userId = secureStorage.getLastUserId(),
-                    email = secureStorage.getLastEmail()
+        viewModelScope.launch {
+            val startMs = System.currentTimeMillis()
+            // Perform all disk/Keystore/security checks off the main thread so the splash renders immediately.
+            val boot = withContext(Dispatchers.IO) {
+                secureStorage.warmUp()
+                SupabaseService.attachTokenStore(object : TokenStore {
+                    override fun getAccessToken(): String? = secureStorage.getAccessToken()
+                    override fun getRefreshToken(): String? = secureStorage.getRefreshToken()
+                    override fun saveTokens(accessToken: String, refreshToken: String?) {
+                        secureStorage.saveSessionTokens(
+                            accessToken = accessToken,
+                            refreshToken = refreshToken ?: secureStorage.getRefreshToken(),
+                            userId = secureStorage.getLastUserId(),
+                            email = secureStorage.getLastEmail()
+                        )
+                    }
+                    override fun clearTokens() {
+                        secureStorage.clearSession()
+                    }
+                })
+                StartupBootSnapshot(
+                    isLiveBackend = SupabaseService.isLiveConfigured,
+                    darkModeOverride = secureStorage.getDarkModeOverride(),
+                    securityWarning = SecurityGuards.detectInstrumentationRisk(),
+                    savedUid = secureStorage.getLastUserId(),
+                    savedAccess = secureStorage.getAccessToken(),
+                    savedSignedInAtMs = secureStorage.getSessionSignInTimestamp()
                 )
             }
-            override fun clearTokens() {
-                secureStorage.clearSession()
+            _uiState.update {
+                it.copy(
+                    isLiveBackend = boot.isLiveBackend,
+                    darkModeOverride = boot.darkModeOverride,
+                    securityWarning = boot.securityWarning
+                )
             }
-        })
 
-        viewModelScope.launch {
-            delay(1200)
-            val savedUid = secureStorage.getLastUserId()
-            val savedAccess = secureStorage.getAccessToken()
+            // Ensure splash ring completes cleanly without stacking unnecessary delay after slow first-boot I/O.
+            val elapsedMs = System.currentTimeMillis() - startMs
+            val remainingMs = (1050L - elapsedMs).coerceAtLeast(0L)
+            if (remainingMs > 0L) delay(remainingMs)
+
+            val savedUid = boot.savedUid
+            val savedAccess = boot.savedAccess
             if (!savedUid.isNullOrBlank() && !savedAccess.isNullOrBlank()) {
+                val signedInAtMs = boot.savedSignedInAtMs
+                val isExpired = signedInAtMs <= 0L ||
+                    (System.currentTimeMillis() - signedInAtMs) >= SecureStorage.SESSION_MAX_AGE_MS
+                if (isExpired) {
+                    withContext(Dispatchers.IO) { secureStorage.clearSession() }
+                    activeSessionSignedInAtMs = 0L
+                    _uiState.update {
+                        it.copy(
+                            stage = AppStage.AUTH,
+                            authMode = AuthMode.LOGIN,
+                            infoMessage = SESSION_EXPIRED_MESSAGE
+                        )
+                    }
+                    return@launch
+                }
+
                 bindUserDatabase(savedUid)
                 val localProfile = withContext(Dispatchers.IO) {
                     activeDb?.userProfileDao()?.getProfile(savedUid)
                 }
                 if (localProfile != null) {
+                    val devKey = withContext(Dispatchers.IO) { secureStorage.getDeveloperApiKey(savedUid).orEmpty() }
+                    val webhook = withContext(Dispatchers.IO) { secureStorage.getWebhookUrl(savedUid) }
                     _uiState.update {
                         it.copy(
                             profile = localProfile,
-                            developerApiKey = secureStorage.getDeveloperApiKey(savedUid).orEmpty(),
-                            webhookUrl = secureStorage.getWebhookUrl(savedUid)
+                            developerApiKey = devKey,
+                            webhookUrl = webhook
                         )
                     }
                     syncLivePrices(silent = true)
                     val loaded = refreshRemoteData(savedUid)
                     if (loaded) {
-                        val hasPin = _uiState.value.hasTransactionPin
-                        _uiState.update {
-                            it.copy(
-                                isAppLocked = false,
-                                stage = if (hasPin) AppStage.ENTER_PIN else AppStage.CREATE_PIN
-                            )
+                        val stillValid = (System.currentTimeMillis() - signedInAtMs) < SecureStorage.SESSION_MAX_AGE_MS
+                        if (!stillValid) {
+                            expireSessionToSignIn()
+                        } else {
+                            activeSessionSignedInAtMs = signedInAtMs
+                            val hasPin = _uiState.value.hasTransactionPin
+                            _uiState.update {
+                                it.copy(
+                                    isAppLocked = false,
+                                    stage = if (hasPin) AppStage.READY else AppStage.CREATE_PIN
+                                )
+                            }
+                            scheduleSessionExpiryTimer(signedInAtMs)
                         }
                     } else {
                         _uiState.update {
@@ -121,6 +172,79 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             _uiState.update { it.copy(stage = AppStage.AUTH) }
+        }
+    }
+
+    private fun scheduleSessionExpiryTimer(signedInAtMs: Long) {
+        sessionExpiryJob?.cancel()
+        if (signedInAtMs <= 0L) return
+        val elapsed = (System.currentTimeMillis() - signedInAtMs).coerceAtLeast(0L)
+        val remainingMs = (SecureStorage.SESSION_MAX_AGE_MS - elapsed).coerceAtLeast(0L)
+        sessionExpiryJob = viewModelScope.launch {
+            if (remainingMs > 0L) {
+                delay(remainingMs)
+            }
+            checkSessionExpiry()
+        }
+    }
+
+    /** Call when the app returns to the foreground to enforce the 3-hour sign-in window. */
+    fun checkSessionExpiry() {
+        val stage = _uiState.value.stage
+        if (stage == AppStage.SPLASH || stage == AppStage.AUTH) return
+        val signedInAtMs = activeSessionSignedInAtMs
+        if (signedInAtMs <= 0L || (System.currentTimeMillis() - signedInAtMs) >= SecureStorage.SESSION_MAX_AGE_MS) {
+            expireSessionToSignIn()
+        } else {
+            scheduleSessionExpiryTimer(signedInAtMs)
+        }
+    }
+
+    private fun expireSessionToSignIn() {
+        sessionExpiryJob?.cancel()
+        sessionExpiryJob = null
+        activeSessionSignedInAtMs = 0L
+        recoveryAccessToken = null
+        recoveryRefreshToken = null
+        pendingSignInSession = null
+        pendingSignInEmail = ""
+        pendingSignInName = ""
+        pendingSignInPhone = ""
+        authEmailChangeToken = null
+        authEmailChangeOldEmail = ""
+        dbJobs.forEach { it.cancel() }
+        dbJobs = emptyList()
+        DrDataDatabase.closeCurrent()
+        activeDb = null
+        viewModelScope.launch(Dispatchers.IO) {
+            secureStorage.clearSession()
+        }
+        _uiState.update {
+            it.copy(
+                isLoading = false,
+                stage = AppStage.AUTH,
+                authMode = AuthMode.LOGIN,
+                profile = null,
+                transactions = emptyList(),
+                permBankName = null,
+                permAccountNumber = null,
+                permAccountName = null,
+                vaStatus = null,
+                ninVerified = false,
+                permanentAccountLoaded = false,
+                transactionPinHash = null,
+                pinLoaded = false,
+                isLoadingHistory = false,
+                historyError = null,
+                historyLoaded = false,
+                isAppLocked = false,
+                showFundSheet = false,
+                showSupportDialog = false,
+                activeReceipt = null,
+                statusBanner = null,
+                errorMessage = null,
+                infoMessage = SESSION_EXPIRED_MESSAGE
+            )
         }
     }
 
@@ -166,7 +290,20 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             pendingSignInName = ""
             pendingSignInPhone = ""
         }
-        _uiState.update { it.copy(authMode = mode, errorMessage = null, authEmailError = null, infoMessage = null) }
+        if (mode != AuthMode.CHANGE_EMAIL_OTP) {
+            authEmailChangeToken = null
+            authEmailChangeOldEmail = ""
+        }
+        _uiState.update {
+            it.copy(
+                authMode = mode,
+                errorMessage = null,
+                authEmailError = null,
+                infoMessage = null,
+                emailChangeError = null,
+                emailChangeInfo = null
+            )
+        }
     }
 
     fun clearAuthEmailError() {
@@ -556,14 +693,20 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             }
             return
         }
+        val signedInAtMs = System.currentTimeMillis()
+        activeSessionSignedInAtMs = signedInAtMs
+        withContext(Dispatchers.IO) {
+            secureStorage.saveSessionSignInTimestamp(signedInAtMs)
+        }
         val hasPin = _uiState.value.hasTransactionPin
         _uiState.update {
             it.copy(
                 isLoading = false,
-                stage = if (hasPin) AppStage.ENTER_PIN else AppStage.CREATE_PIN,
+                stage = if (hasPin) AppStage.READY else AppStage.CREATE_PIN,
                 isAppLocked = false
             )
         }
+        scheduleSessionExpiryTimer(signedInAtMs)
         pushNotification("Welcome to Dr Data", "Signed in as ${profile.fullName}.")
     }
 
@@ -1547,40 +1690,57 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 return@launch
             }
 
-            val readOutcome = withContext(Dispatchers.IO) {
+            val prepareOutcome = withContext(Dispatchers.IO) {
                 try {
                     val maxAllowed = SupabaseService.AVATAR_MAX_BYTES
-                    if (compressIfCamera) {
-                        compressCameraCaptureUnderLimit(uri, maxAllowed)
-                    } else {
-                        val stream = resolver.openInputStream(uri)
-                            ?: return@withContext Pair<ByteArray?, String?>(null, "Could not open the selected image. Please try another file.")
-                        stream.use { input ->
-                            val out = ByteArrayOutputStream()
-                            val buffer = ByteArray(16 * 1024)
-                            var total = 0
-                            while (true) {
-                                val read = input.read(buffer)
-                                if (read <= 0) break
-                                total += read
-                                if (total > maxAllowed) {
-                                    return@withContext Pair<ByteArray?, String?>(
-                                        null,
-                                        "Image is too large. Please choose a photo under 2 MB."
-                                    )
-                                }
-                                out.write(buffer, 0, read)
+                    val stream = resolver.openInputStream(uri)
+                        ?: return@withContext Triple<ByteArray?, SupabaseService.AvatarUploadSpec?, String?>(
+                            null,
+                            null,
+                            "Could not open the selected image. Please try another file."
+                        )
+                    val rawBytes = stream.use { input ->
+                        val out = ByteArrayOutputStream()
+                        val buffer = ByteArray(16 * 1024)
+                        var total = 0
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            total += read
+                            if (total > maxAllowed) {
+                                return@withContext Triple<ByteArray?, SupabaseService.AvatarUploadSpec?, String?>(
+                                    null,
+                                    null,
+                                    "Please choose a photo under 20 MB."
+                                )
                             }
-                            val bytes = out.toByteArray()
-                            if (bytes.isEmpty()) {
-                                Pair(null, "Could not read the selected image. Please try another file.")
-                            } else {
-                                Pair(bytes, null)
-                            }
+                            out.write(buffer, 0, read)
                         }
+                        out.toByteArray()
+                    }
+                    if (rawBytes.isEmpty()) {
+                        return@withContext Triple<ByteArray?, SupabaseService.AvatarUploadSpec?, String?>(
+                            null,
+                            null,
+                            "Could not read the selected image. Please try another file."
+                        )
+                    }
+
+                    val spec = SupabaseService.resolveAvatarSpec(mimeType, rawBytes)
+                        ?: return@withContext Triple<ByteArray?, SupabaseService.AvatarUploadSpec?, String?>(
+                            null,
+                            null,
+                            "Please choose a JPG, PNG, or WEBP image."
+                        )
+
+                    val resized = resizeAvatarIfNeeded(rawBytes, spec)
+                    if (resized.first == null) {
+                        Triple(null, null, resized.second ?: "Could not process the selected image. Please try again.")
+                    } else {
+                        Triple(resized.first, spec, null)
                     }
                 } catch (_: Throwable) {
-                    Pair(null, "Unable to read the selected image. Please try again.")
+                    Triple(null, null, "Unable to read the selected image. Please try again.")
                 } finally {
                     if (compressIfCamera) {
                         runCatching {
@@ -1594,24 +1754,20 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
 
-            val rawBytes = readOutcome.first
-            if (rawBytes == null) {
+            val uploadBytes = prepareOutcome.first
+            val spec = prepareOutcome.second
+            if (uploadBytes == null || spec == null) {
                 _uiState.update {
-                    it.copy(isLoading = false, errorMessage = readOutcome.second ?: "Unable to read the selected image.")
-                }
-                return@launch
-            }
-
-            val spec = SupabaseService.resolveAvatarSpec(mimeType, rawBytes)
-            if (spec == null) {
-                _uiState.update {
-                    it.copy(isLoading = false, errorMessage = "Please choose a JPG, PNG, or WEBP image.")
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = prepareOutcome.third ?: "Unable to read the selected image."
+                    )
                 }
                 return@launch
             }
 
             val isUpdate = !profile.avatarUrl.isNullOrBlank()
-            val uploadResult = SupabaseService.uploadAvatar(profile.id, rawBytes, spec)
+            val uploadResult = SupabaseService.uploadAvatar(profile.id, uploadBytes, spec)
             if (uploadResult.isFailure) {
                 val errMsg = uploadResult.exceptionOrNull()?.message
                     ?: "Could not upload profile picture. Please try again."
@@ -1633,31 +1789,43 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun compressCameraCaptureUnderLimit(uri: Uri, maxBytes: Int): Pair<ByteArray?, String?> {
-        val resolver = getApplication<Application>().contentResolver
-        val raw = resolver.openInputStream(uri)?.use { it.readBytes() }
-            ?: return Pair(null, "Could not read the captured photo. Please try again.")
-        if (raw.isEmpty()) {
-            return Pair(null, "Could not read the captured photo. Please try again.")
-        }
+    /**
+     * Resizes any avatar wider or taller than 1024 px down to 1024 px on its longest side,
+     * preserving EXIF orientation (for JPEG) and keeping the original format at ~85% quality.
+     */
+    private fun resizeAvatarIfNeeded(
+        raw: ByteArray,
+        spec: SupabaseService.AvatarUploadSpec
+    ): Pair<ByteArray?, String?> {
+        val maxEdge = 1024
+        val quality = 85
 
-        val orientation = runCatching {
-            resolver.openInputStream(uri)?.use {
-                ExifInterface(it).getAttributeInt(
+        val orientation = if (spec.ext == "jpg") {
+            runCatching {
+                ExifInterface(ByteArrayInputStream(raw)).getAttributeInt(
                     ExifInterface.TAG_ORIENTATION,
                     ExifInterface.ORIENTATION_NORMAL
                 )
-            } ?: ExifInterface.ORIENTATION_NORMAL
-        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
-
-        if (raw.size <= maxBytes && orientation == ExifInterface.ORIENTATION_NORMAL) {
-            return Pair(raw, null)
+            }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+        } else {
+            ExifInterface.ORIENTATION_NORMAL
         }
+        val needsRotation = orientation != ExifInterface.ORIENTATION_NORMAL &&
+            orientation != ExifInterface.ORIENTATION_UNDEFINED
 
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            return Pair(null, "Could not process the selected image. Please try another file.")
+        }
+
+        val needsResize = maxOf(bounds.outWidth, bounds.outHeight) > maxEdge
+        if (!needsResize && !needsRotation) {
+            return Pair(raw, null)
+        }
+
         var sample = 1
-        while (bounds.outWidth / sample > 1600 || bounds.outHeight / sample > 1600) {
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxEdge) {
             sample *= 2
         }
 
@@ -1666,47 +1834,73 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             0,
             raw.size,
             BitmapFactory.Options().apply { inSampleSize = sample }
-        ) ?: return Pair(null, "Could not process the captured photo. Please try again.")
+        ) ?: return Pair(null, "Could not process the selected image. Please try another file.")
 
-        val matrix = Matrix().apply {
-            when (orientation) {
-                ExifInterface.ORIENTATION_ROTATE_90 -> postRotate(90f)
-                ExifInterface.ORIENTATION_ROTATE_180 -> postRotate(180f)
-                ExifInterface.ORIENTATION_ROTATE_270 -> postRotate(270f)
+        var currentBitmap = if (needsRotation) {
+            val matrix = Matrix().apply {
+                when (orientation) {
+                    ExifInterface.ORIENTATION_ROTATE_90 -> postRotate(90f)
+                    ExifInterface.ORIENTATION_ROTATE_180 -> postRotate(180f)
+                    ExifInterface.ORIENTATION_ROTATE_270 -> postRotate(270f)
+                    ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> preScale(-1f, 1f)
+                    ExifInterface.ORIENTATION_FLIP_VERTICAL -> preScale(1f, -1f)
+                    ExifInterface.ORIENTATION_TRANSPOSE -> {
+                        postRotate(90f)
+                        postScale(-1f, 1f)
+                    }
+                    ExifInterface.ORIENTATION_TRANSVERSE -> {
+                        postRotate(270f)
+                        postScale(-1f, 1f)
+                    }
+                }
             }
-        }
-        var currentBitmap = if (orientation != ExifInterface.ORIENTATION_NORMAL && !matrix.isIdentity) {
-            val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
-            if (rotated !== decoded) decoded.recycle()
-            rotated
+            if (!matrix.isIdentity) {
+                val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+                if (rotated !== decoded) decoded.recycle()
+                rotated
+            } else {
+                decoded
+            }
         } else {
             decoded
         }
 
-        val maxEdges = intArrayOf(1440, 1080, 800, 640)
-        val qualities = intArrayOf(88, 78, 68, 56, 44)
-        for (edge in maxEdges) {
-            val maxDim = maxOf(currentBitmap.width, currentBitmap.height)
-            if (maxDim > edge) {
-                val scale = edge.toFloat() / maxDim.toFloat()
-                val nextW = (currentBitmap.width * scale).toInt().coerceAtLeast(1)
-                val nextH = (currentBitmap.height * scale).toInt().coerceAtLeast(1)
-                val scaled = Bitmap.createScaledBitmap(currentBitmap, nextW, nextH, true)
-                if (scaled !== currentBitmap) currentBitmap.recycle()
-                currentBitmap = scaled
-            }
-            for (q in qualities) {
-                val out = ByteArrayOutputStream()
-                currentBitmap.compress(Bitmap.CompressFormat.JPEG, q, out)
-                val candidate = out.toByteArray()
-                if (candidate.size <= maxBytes) {
-                    currentBitmap.recycle()
-                    return Pair(candidate, null)
-                }
-            }
+        val maxDim = maxOf(currentBitmap.width, currentBitmap.height)
+        if (maxDim > maxEdge) {
+            val scale = maxEdge.toFloat() / maxDim.toFloat()
+            val targetW = (currentBitmap.width * scale).roundToInt().coerceAtLeast(1)
+            val targetH = (currentBitmap.height * scale).roundToInt().coerceAtLeast(1)
+            val scaled = Bitmap.createScaledBitmap(currentBitmap, targetW, targetH, true)
+            if (scaled !== currentBitmap) currentBitmap.recycle()
+            currentBitmap = scaled
         }
+
+        val compressFormat = when (spec.ext) {
+            "png" -> Bitmap.CompressFormat.PNG
+            "webp" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Bitmap.CompressFormat.WEBP_LOSSY
+            } else {
+                @Suppress("DEPRECATION")
+                Bitmap.CompressFormat.WEBP
+            }
+            else -> Bitmap.CompressFormat.JPEG
+        }
+        val compressQuality = if (spec.ext == "png") 100 else quality
+
+        val out = ByteArrayOutputStream()
+        val ok = currentBitmap.compress(compressFormat, compressQuality, out)
         currentBitmap.recycle()
-        return Pair(null, "Captured photo is too large. Please try again.")
+        if (!ok) {
+            return Pair(null, "Could not process the selected image. Please try again.")
+        }
+        val encoded = out.toByteArray()
+        if (encoded.isEmpty()) {
+            return Pair(null, "Could not process the selected image. Please try again.")
+        }
+        if (encoded.size > SupabaseService.AVATAR_MAX_BYTES) {
+            return Pair(null, "Please choose a photo under 20 MB.")
+        }
+        return Pair(encoded, null)
     }
 
     fun removeAvatar() {
@@ -1739,6 +1933,193 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                     statusBanner = "Profile picture removed."
                 )
             }
+        }
+    }
+
+    fun startAuthEmailChange(currentEmail: String, password: String, newEmail: String) {
+        val cleanOld = currentEmail.trim().lowercase()
+        val cleanNew = newEmail.trim().lowercase()
+        if (!cleanOld.contains("@")) {
+            _uiState.update { it.copy(authEmailError = "Enter your current email address.", errorMessage = "Enter your current email address.") }
+            return
+        }
+        if (password.length < 6) {
+            _uiState.update { it.copy(errorMessage = "Enter your password (min 6 characters) to confirm it's you.") }
+            return
+        }
+        if (!cleanNew.contains("@")) {
+            _uiState.update { it.copy(errorMessage = "Enter a valid new email address.") }
+            return
+        }
+        if (cleanNew == cleanOld) {
+            _uiState.update { it.copy(errorMessage = "New email address must be different from your current email.") }
+            return
+        }
+        if (!requireOnline()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null, authEmailError = null, infoMessage = null) }
+            val exists = SupabaseService.checkEmailRegistered(cleanOld)
+            if (exists == false) {
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        authEmailError = SupabaseService.EMAIL_NOT_REGISTERED_MSG,
+                        errorMessage = SupabaseService.EMAIL_NOT_REGISTERED_MSG
+                    )
+                }
+                return@launch
+            }
+            val signInRes = SupabaseService.signIn(cleanOld, password)
+            if (signInRes.isFailure) {
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = friendlyFailure(signInRes.exceptionOrNull(), "Current email or password is incorrect.")
+                    )
+                }
+                return@launch
+            }
+            val tempToken = signInRes.getOrThrow().accessToken.orEmpty()
+            if (tempToken.isBlank()) {
+                _uiState.update { it.copy(isLoading = false, errorMessage = "Could not verify your account. Please try again.") }
+                return@launch
+            }
+            SupabaseService.requestEmailChange(cleanNew, bearerTokenOverride = tempToken)
+                .onSuccess { respUser ->
+                    authEmailChangeToken = tempToken
+                    authEmailChangeOldEmail = cleanOld
+                    val msg = respUser?.emailChangeMessage.orEmpty().lowercase()
+                    val requiresBoth = msg.contains("both") || msg.contains("each") || msg.contains("two")
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            authMode = AuthMode.CHANGE_EMAIL_OTP,
+                            pendingOtpEmail = cleanOld,
+                            pendingNewEmail = cleanNew,
+                            emailChangeRequiresBoth = requiresBoth,
+                            emailChangeOldVerified = false,
+                            emailChangeNewVerified = false,
+                            otpCountdownNonce = it.otpCountdownNonce + 1,
+                            infoMessage = if (requiresBoth) {
+                                "Enter the codes sent to both $cleanOld and $cleanNew."
+                            } else {
+                                "Enter the verification code sent to $cleanNew."
+                            }
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    val rawMsg = friendlyFailure(err, "Could not start email change.")
+                    val lower = rawMsg.lowercase()
+                    val isAlready = lower.contains("already") || lower.contains("registered") || lower.contains("exists")
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = if (isAlready) SupabaseService.EMAIL_ALREADY_REGISTERED_MSG else rawMsg
+                        )
+                    }
+                }
+        }
+    }
+
+    fun verifyAuthEmailChangeOtp(newEmailCode: String, oldEmailCode: String = "") {
+        val state = _uiState.value
+        val oldEmail = authEmailChangeOldEmail.ifBlank { state.pendingOtpEmail }
+        val newEmail = state.pendingNewEmail
+        val cleanNew = newEmailCode.filter(Char::isDigit)
+        val cleanOld = oldEmailCode.filter(Char::isDigit)
+
+        if (state.emailChangeRequiresBoth) {
+            if (!state.emailChangeOldVerified && cleanOld.length !in 6..10) {
+                _uiState.update { it.copy(errorMessage = "Enter the 6–10 digit code sent to $oldEmail.") }
+                return
+            }
+            if (!state.emailChangeNewVerified && cleanNew.length !in 6..10) {
+                _uiState.update { it.copy(errorMessage = "Enter the 6–10 digit code sent to $newEmail.") }
+                return
+            }
+        } else if (cleanNew.length !in 6..10) {
+            _uiState.update { it.copy(errorMessage = "Enter a 6 to 10 digit code.") }
+            return
+        }
+        if (!requireOnline()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
+            var oldDone = state.emailChangeOldVerified
+            var newDone = state.emailChangeNewVerified
+
+            if (state.emailChangeRequiresBoth && !oldDone) {
+                val rOld = SupabaseService.verifyOtp(type = "email_change", email = oldEmail, token = cleanOld)
+                if (rOld.isFailure) {
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = "Old email code: ${friendlyFailure(rOld.exceptionOrNull(), "Incorrect or expired code.")}"
+                        )
+                    }
+                    return@launch
+                }
+                oldDone = true
+            }
+
+            if (!newDone) {
+                val rNew = SupabaseService.verifyOtp(type = "email_change", email = newEmail, token = cleanNew)
+                if (rNew.isFailure) {
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            emailChangeOldVerified = oldDone,
+                            errorMessage = friendlyFailure(rNew.exceptionOrNull(), "Incorrect or expired code.")
+                        )
+                    }
+                    return@launch
+                }
+                newDone = true
+            }
+
+            val token = authEmailChangeToken
+            val refreshedEmail = if (!token.isNullOrBlank()) {
+                SupabaseService.getCurrentUser(bearerTokenOverride = token).getOrNull()?.email?.ifBlank { null }
+            } else null
+            val confirmedEmail = refreshedEmail ?: newEmail
+            authEmailChangeToken = null
+            authEmailChangeOldEmail = ""
+
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    authMode = AuthMode.LOGIN,
+                    pendingOtpEmail = confirmedEmail,
+                    pendingNewEmail = "",
+                    emailChangeRequiresBoth = false,
+                    emailChangeOldVerified = false,
+                    emailChangeNewVerified = false,
+                    infoMessage = "Email updated to $confirmedEmail. Sign in with your new email."
+                )
+            }
+        }
+    }
+
+    fun resendAuthEmailChangeOtp() {
+        val newEmail = _uiState.value.pendingNewEmail
+        if (newEmail.isBlank() || !requireOnline()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
+            SupabaseService.resendOtp(type = "email_change", email = newEmail)
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            otpCountdownNonce = it.otpCountdownNonce + 1,
+                            infoMessage = "A new confirmation code was sent."
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(isLoading = false, errorMessage = friendlyFailure(err, "Could not resend code."))
+                    }
+                }
         }
     }
 
@@ -2080,6 +2461,9 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun logout() {
+        sessionExpiryJob?.cancel()
+        sessionExpiryJob = null
+        activeSessionSignedInAtMs = 0L
         viewModelScope.launch {
             SupabaseService.signOut()
             recoveryAccessToken = null
@@ -2130,6 +2514,9 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 return@launch
             }
+            sessionExpiryJob?.cancel()
+            sessionExpiryJob = null
+            activeSessionSignedInAtMs = 0L
             secureStorage.clearSession()
             withContext(Dispatchers.IO) {
                 activeDb?.userProfileDao()?.clearAll()
@@ -2162,3 +2549,15 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 }
+
+private const val SESSION_EXPIRED_MESSAGE = "Your session expired after 3 hours. Please sign in again."
+
+private data class StartupBootSnapshot(
+    val isLiveBackend: Boolean,
+    val darkModeOverride: Boolean?,
+    val securityWarning: String?,
+    val savedUid: String?,
+    val savedAccess: String?,
+    val savedSignedInAtMs: Long
+)
+

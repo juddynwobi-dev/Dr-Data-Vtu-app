@@ -182,11 +182,13 @@ object SupabaseService {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val refreshMutex = Mutex()
 
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(25, TimeUnit.SECONDS)
-        .readTimeout(35, TimeUnit.SECONDS)
-        .writeTimeout(35, TimeUnit.SECONDS)
-        .build()
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(25, TimeUnit.SECONDS)
+            .readTimeout(35, TimeUnit.SECONDS)
+            .writeTimeout(35, TimeUnit.SECONDS)
+            .build()
+    }
 
     @Volatile
     private var tokenStore: TokenStore? = null
@@ -550,11 +552,16 @@ object SupabaseService {
         parseJsonObject(resp.body)?.let { parseAuthUser(it) }
     }
 
-    suspend fun requestEmailChange(newEmail: String): Result<AuthUserPayload?> = runCatching {
+    suspend fun requestEmailChange(
+        newEmail: String,
+        bearerTokenOverride: String? = null
+    ): Result<AuthUserPayload?> = runCatching {
         val resp = gw(
             path = "/auth/v1/user",
             method = "PUT",
-            body = buildJsonObject { put("email", newEmail.trim()) }
+            body = buildJsonObject { put("email", newEmail.trim()) },
+            bearerTokenOverride = bearerTokenOverride,
+            allowRefresh = bearerTokenOverride == null
         )
         if (!resp.isSuccessful) {
             throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Could not start email change."))
@@ -931,7 +938,7 @@ object SupabaseService {
     // ---- Storage helpers ----
 
     const val AVATARS_BUCKET = "avatars"
-    const val AVATAR_MAX_BYTES = 2 * 1024 * 1024 // 2 MB
+    const val AVATAR_MAX_BYTES = 20 * 1024 * 1024 // 20 MB (20,971,520 bytes)
     private const val PUBLIC_STORAGE_BASE = "https://ogqvphevsfqquevqzvga.supabase.co/storage/v1/object/public"
 
     data class AvatarUploadSpec(
@@ -999,7 +1006,7 @@ object SupabaseService {
         if (userId.isBlank()) throw GatewayException(401, "Please sign in to upload a profile picture.")
         if (bytes.isEmpty()) throw GatewayException(400, "Could not read the selected image. Please try another file.")
         if (bytes.size > AVATAR_MAX_BYTES) {
-            throw GatewayException(400, "Image is too large. Please choose a photo under 2 MB.")
+            throw GatewayException(400, "Please choose a photo under 20 MB.")
         }
         val objectPath = "$userId/avatar.${spec.ext}"
         val uploadResp = gw(

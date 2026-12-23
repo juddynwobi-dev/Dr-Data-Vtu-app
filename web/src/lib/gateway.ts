@@ -399,7 +399,9 @@ export function parseApiKeyResponse(rawData: unknown, rawText = ''): string | nu
 }
 
 export const AVATARS_BUCKET = 'avatars';
-export const AVATAR_MAX_BYTES = 2 * 1024 * 1024; // 2 MB
+export const AVATAR_MAX_BYTES = 20 * 1024 * 1024; // 20 MB (20,971,520 bytes)
+const AVATAR_MAX_EDGE_PX = 1024;
+const AVATAR_COMPRESS_QUALITY = 0.85;
 const PUBLIC_STORAGE_BASE = 'https://ogqvphevsfqquevqzvga.supabase.co/storage/v1/object/public';
 
 export interface AvatarUploadSpec {
@@ -451,7 +453,7 @@ export async function validateAvatarFile(
     return { ok: false, error: 'Could not read the selected image. Please try another file.' };
   }
   if (file.size > AVATAR_MAX_BYTES) {
-    return { ok: false, error: 'Image is too large. Please choose a photo under 2 MB.' };
+    return { ok: false, error: 'Please choose a photo under 20 MB.' };
   }
   const bytes = new Uint8Array(await file.arrayBuffer());
   const spec = detectImageTypeFromMagic(bytes);
@@ -481,6 +483,73 @@ export async function saveAvatarUrl(
   return { ok: true, error: null };
 }
 
+async function resizeAvatarIfNeeded(bytes: Uint8Array, spec: AvatarUploadSpec): Promise<Blob> {
+  const originalBlob = new Blob([bytes as BlobPart], { type: spec.contentType });
+  if (typeof document === 'undefined') {
+    return originalBlob;
+  }
+
+  let bitmap: ImageBitmap | null = null;
+  let objectUrl: string | null = null;
+  let img: HTMLImageElement | null = null;
+
+  try {
+    let width = 0;
+    let height = 0;
+    if (typeof createImageBitmap === 'function') {
+      bitmap = await createImageBitmap(originalBlob);
+      width = bitmap.width;
+      height = bitmap.height;
+    } else {
+      objectUrl = URL.createObjectURL(originalBlob);
+      img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Could not decode image.'));
+        el.src = objectUrl!;
+      });
+      width = img.naturalWidth || img.width;
+      height = img.naturalHeight || img.height;
+    }
+
+    const maxDim = Math.max(width, height);
+    if (maxDim <= 0 || maxDim <= AVATAR_MAX_EDGE_PX) {
+      return originalBlob;
+    }
+
+    const scale = AVATAR_MAX_EDGE_PX / maxDim;
+    const targetW = Math.max(1, Math.round(width * scale));
+    const targetH = Math.max(1, Math.round(height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return originalBlob;
+
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    if (bitmap) {
+      ctx.drawImage(bitmap, 0, 0, targetW, targetH);
+    } else if (img) {
+      ctx.drawImage(img, 0, 0, targetW, targetH);
+    }
+
+    const quality = spec.ext === 'png' ? undefined : AVATAR_COMPRESS_QUALITY;
+    const encoded = await new Promise<Blob | null>((resolve) => {
+      canvas.toBlob((blob) => resolve(blob), spec.contentType, quality);
+    });
+    if (!encoded || encoded.size <= 0 || encoded.type !== spec.contentType) {
+      return originalBlob;
+    }
+    return encoded;
+  } catch {
+    return originalBlob;
+  } finally {
+    bitmap?.close();
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  }
+}
+
 export async function uploadAvatar(
   userId: string,
   file: File,
@@ -492,10 +561,14 @@ export async function uploadAvatar(
   if (!validation.ok) return validation;
 
   const { spec, bytes } = validation;
+  const uploadBlob = await resizeAvatarIfNeeded(bytes, spec);
+  if (uploadBlob.size > AVATAR_MAX_BYTES) {
+    return { ok: false, error: 'Please choose a photo under 20 MB.' };
+  }
   const objectPath = `${userId}/avatar.${spec.ext}`;
   const uploadRes = await gw(`/storage/v1/object/${AVATARS_BUCKET}/${objectPath}`, {
     method: 'POST',
-    rawBody: new Blob([bytes as BlobPart], { type: spec.contentType }),
+    rawBody: uploadBlob,
     contentType: spec.contentType,
     extraHeaders: { 'x-upsert': 'true' },
   });

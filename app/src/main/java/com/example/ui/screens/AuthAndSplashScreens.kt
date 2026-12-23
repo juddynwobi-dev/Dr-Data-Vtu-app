@@ -1,7 +1,9 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -59,6 +61,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -90,6 +93,11 @@ fun SplashScreen() {
         targetValue = if (popped) 1f else 0.72f,
         animationSpec = spring(dampingRatio = 0.62f, stiffness = 220f),
         label = "logo_scale"
+    )
+    val ringProgress by animateFloatAsState(
+        targetValue = if (popped) 1f else 0f,
+        animationSpec = tween(durationMillis = 950, easing = FastOutSlowInEasing),
+        label = "splash_ring_progress"
     )
     LaunchedEffect(Unit) { popped = true }
 
@@ -139,13 +147,17 @@ fun SplashScreen() {
             )
             Spacer(Modifier.height(30.dp))
             CircularProgressIndicator(
+                progress = { ringProgress },
                 color = AccentGold,
-                strokeWidth = 2.5.dp,
-                modifier = Modifier.size(28.dp)
+                trackColor = Color.White.copy(alpha = 0.22f),
+                strokeWidth = 3.dp,
+                strokeCap = StrokeCap.Round,
+                gapSize = 0.dp,
+                modifier = Modifier.size(34.dp)
             )
         }
         Text(
-            text = SupportInfo.APP_VERSION,
+            text = "Dr Data Virtual top up services",
             style = MaterialTheme.typography.labelSmall,
             color = Color.White.copy(alpha = 0.72f),
             modifier = Modifier
@@ -170,14 +182,19 @@ fun AuthScreen(
     onVerifyRecoveryOtp: (String) -> Unit,
     onResendRecoveryOtp: () -> Unit,
     onCompletePasswordReset: (String, String) -> Unit,
+    onStartAuthEmailChange: (currentEmail: String, password: String, newEmail: String) -> Unit = { _, _, _ -> },
+    onVerifyAuthEmailChangeOtp: (newCode: String, oldCode: String) -> Unit = { _, _ -> },
+    onResendAuthEmailChangeOtp: () -> Unit = {},
     onEmailEdited: () -> Unit = {}
 ) {
     var fullName by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
+    var newEmail by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
     var otpCode by remember { mutableStateOf("") }
+    var oldEmailOtpCode by remember { mutableStateOf("") }
     var newPassword by remember { mutableStateOf("") }
     var confirmNewPassword by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
@@ -187,11 +204,26 @@ fun AuthScreen(
 
     val isOtpMode = state.authMode == AuthMode.SIGN_IN_OTP ||
         state.authMode == AuthMode.SIGN_UP_OTP ||
-        state.authMode == AuthMode.FORGOT_OTP
+        state.authMode == AuthMode.FORGOT_OTP ||
+        state.authMode == AuthMode.CHANGE_EMAIL_OTP
+
+    LaunchedEffect(state.authMode, state.pendingOtpEmail) {
+        if (state.authMode == AuthMode.LOGIN &&
+            state.infoMessage?.startsWith("Email updated to ") == true &&
+            state.pendingOtpEmail.contains("@")
+        ) {
+            email = state.pendingOtpEmail
+            password = ""
+            newEmail = ""
+            otpCode = ""
+            oldEmailOtpCode = ""
+        }
+    }
 
     LaunchedEffect(state.otpCountdownNonce) {
         if (state.otpCountdownNonce > 0) {
             otpCode = ""
+            oldEmailOtpCode = ""
             resendSeconds = 60
             while (resendSeconds > 0) {
                 delay(1000L)
@@ -225,6 +257,8 @@ fun AuthScreen(
                 confirmError = null
                 onCompletePasswordReset(newPassword, confirmNewPassword)
             }
+            AuthMode.CHANGE_EMAIL -> onStartAuthEmailChange(email, password, newEmail)
+            AuthMode.CHANGE_EMAIL_OTP -> onVerifyAuthEmailChangeOtp(otpCode, oldEmailOtpCode)
         }
     }
 
@@ -297,6 +331,8 @@ fun AuthScreen(
                             AuthMode.FORGOT_PASSWORD -> "We'll send a verification code."
                             AuthMode.FORGOT_OTP -> "Enter your recovery code to continue."
                             AuthMode.RESET_NEW_PASSWORD -> "Set a strong new password."
+                            AuthMode.CHANGE_EMAIL -> "Verify your account to update your email."
+                            AuthMode.CHANGE_EMAIL_OTP -> "Enter the code sent to confirm your new email."
                         },
                         style = MaterialTheme.typography.bodyLarge,
                         color = Color.White.copy(alpha = 0.94f),
@@ -334,6 +370,8 @@ fun AuthScreen(
                                 AuthMode.FORGOT_PASSWORD -> "Reset Password"
                                 AuthMode.FORGOT_OTP -> "Enter Reset Code"
                                 AuthMode.RESET_NEW_PASSWORD -> "Choose a New Password"
+                                AuthMode.CHANGE_EMAIL -> "Change Email"
+                                AuthMode.CHANGE_EMAIL_OTP -> "Verify Email Change"
                             },
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
@@ -345,15 +383,49 @@ fun AuthScreen(
                                 text = when (state.authMode) {
                                     AuthMode.SIGN_IN_OTP -> "Enter the 6 to 10 digit code sent to ${state.pendingOtpEmail} to finish signing in."
                                     AuthMode.SIGN_UP_OTP -> "Enter the 6 to 10 digit code sent to ${state.pendingOtpEmail}."
+                                    AuthMode.CHANGE_EMAIL_OTP -> if (state.emailChangeRequiresBoth) {
+                                        "Enter the codes sent to ${state.pendingOtpEmail} and ${state.pendingNewEmail}."
+                                    } else {
+                                        "Enter the 6 to 10 digit code sent to ${state.pendingNewEmail}."
+                                    }
                                     else -> "If ${state.pendingOtpEmail} exists, enter the 6 to 10 digit code sent to your inbox."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            if (state.authMode == AuthMode.CHANGE_EMAIL_OTP &&
+                                state.emailChangeRequiresBoth &&
+                                !state.emailChangeOldVerified
+                            ) {
+                                OutlinedTextField(
+                                    value = oldEmailOtpCode,
+                                    onValueChange = { oldEmailOtpCode = it.filter(Char::isDigit).take(10) },
+                                    label = { Text("Code sent to current email") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Number,
+                                        imeAction = ImeAction.Next
+                                    ),
+                                    textStyle = MaterialTheme.typography.titleMedium.copy(
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        letterSpacing = 4.sp
+                                    ),
+                                    modifier = Modifier.fillMaxWidth().testTag("auth_old_email_otp_input"),
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                            }
                             OutlinedTextField(
                                 value = otpCode,
                                 onValueChange = { otpCode = it.filter(Char::isDigit).take(10) },
-                                label = { Text("Verification Code (6–10 digits)") },
+                                label = {
+                                    Text(
+                                        if (state.authMode == AuthMode.CHANGE_EMAIL_OTP) {
+                                            "Code sent to new email"
+                                        } else {
+                                            "Verification Code (6–10 digits)"
+                                        }
+                                    )
+                                },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(
                                     keyboardType = KeyboardType.Number,
@@ -377,6 +449,7 @@ fun AuthScreen(
                                         when (state.authMode) {
                                             AuthMode.SIGN_IN_OTP -> onResendSignInOtp()
                                             AuthMode.SIGN_UP_OTP -> onResendSignUpOtp()
+                                            AuthMode.CHANGE_EMAIL_OTP -> onResendAuthEmailChangeOtp()
                                             else -> onResendRecoveryOtp()
                                         }
                                     },
@@ -460,14 +533,21 @@ fun AuthScreen(
                             }
 
                             val showEmailError = !state.authEmailError.isNullOrBlank() &&
-                                (state.authMode == AuthMode.SIGN_UP || state.authMode == AuthMode.FORGOT_PASSWORD)
+                                (state.authMode == AuthMode.SIGN_UP ||
+                                    state.authMode == AuthMode.FORGOT_PASSWORD ||
+                                    state.authMode == AuthMode.CHANGE_EMAIL)
                             OutlinedTextField(
                                 value = email,
                                 onValueChange = {
                                     email = it
                                     if (showEmailError) onEmailEdited()
                                 },
-                                label = { Text("Email Address") },
+                                label = {
+                                    Text(
+                                        if (state.authMode == AuthMode.CHANGE_EMAIL) "Current Email Address"
+                                        else "Email Address"
+                                    )
+                                },
                                 leadingIcon = { Icon(Icons.Filled.Email, contentDescription = null) },
                                 isError = showEmailError,
                                 supportingText = if (showEmailError) {
@@ -490,6 +570,24 @@ fun AuthScreen(
                                 modifier = Modifier.fillMaxWidth().testTag("auth_email_input"),
                                 shape = RoundedCornerShape(14.dp)
                             )
+
+                            if (state.authMode == AuthMode.LOGIN) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    TextButton(
+                                        onClick = { onModeChange(AuthMode.CHANGE_EMAIL) },
+                                        modifier = Modifier.testTag("change_email_btn")
+                                    ) {
+                                        Text(
+                                            "Change email?",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
 
                         if (state.authMode == AuthMode.SIGN_UP) {
                             OutlinedTextField(
@@ -536,14 +634,30 @@ fun AuthScreen(
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(
                                     keyboardType = KeyboardType.Password,
-                                    imeAction = if (state.authMode == AuthMode.SIGN_UP) ImeAction.Next else ImeAction.Done
+                                    imeAction = if (state.authMode == AuthMode.SIGN_UP || state.authMode == AuthMode.CHANGE_EMAIL) ImeAction.Next else ImeAction.Done
                                 ),
                                 keyboardActions = KeyboardActions(
-                                    onDone = { if (state.authMode != AuthMode.SIGN_UP) submit() }
+                                    onDone = { if (state.authMode != AuthMode.SIGN_UP && state.authMode != AuthMode.CHANGE_EMAIL) submit() }
                                 ),
                                 modifier = Modifier.fillMaxWidth().testTag("auth_password_input"),
                                 shape = RoundedCornerShape(14.dp)
                             )
+                            if (state.authMode == AuthMode.CHANGE_EMAIL) {
+                                OutlinedTextField(
+                                    value = newEmail,
+                                    onValueChange = { newEmail = it },
+                                    label = { Text("New Email Address") },
+                                    leadingIcon = { Icon(Icons.Filled.Email, contentDescription = null) },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Email,
+                                        imeAction = ImeAction.Done
+                                    ),
+                                    keyboardActions = KeyboardActions(onDone = { submit() }),
+                                    modifier = Modifier.fillMaxWidth().testTag("change_email_new_input"),
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                            }
                             if (state.authMode == AuthMode.SIGN_UP) {
                                 val mismatch = confirmPassword.isNotEmpty() && password != confirmPassword
                                 OutlinedTextField(
@@ -606,7 +720,16 @@ fun AuthScreen(
 
                         Button(
                             onClick = { submit() },
-                            enabled = !state.isLoading && (!isOtpMode || otpCode.length in 6..10),
+                            enabled = !state.isLoading && (
+                                !isOtpMode || (
+                                    otpCode.length in 6..10 && (
+                                        state.authMode != AuthMode.CHANGE_EMAIL_OTP ||
+                                            !state.emailChangeRequiresBoth ||
+                                            state.emailChangeOldVerified ||
+                                            oldEmailOtpCode.length in 6..10
+                                    )
+                                )
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(52.dp)
@@ -625,6 +748,8 @@ fun AuthScreen(
                                         AuthMode.FORGOT_PASSWORD -> "Send Reset Code"
                                         AuthMode.FORGOT_OTP -> "Verify Code"
                                         AuthMode.RESET_NEW_PASSWORD -> "Save New Password"
+                                        AuthMode.CHANGE_EMAIL -> "Send Verification Code"
+                                        AuthMode.CHANGE_EMAIL_OTP -> "Verify & Update Email"
                                     },
                                     fontWeight = FontWeight.Bold
                                 )
@@ -682,7 +807,9 @@ fun AuthScreen(
                     AuthMode.FORGOT_PASSWORD,
                     AuthMode.FORGOT_OTP,
                     AuthMode.SIGN_UP_OTP,
-                    AuthMode.RESET_NEW_PASSWORD -> {
+                    AuthMode.RESET_NEW_PASSWORD,
+                    AuthMode.CHANGE_EMAIL,
+                    AuthMode.CHANGE_EMAIL_OTP -> {
                         TextButton(
                             onClick = { onModeChange(AuthMode.LOGIN) },
                             modifier = Modifier.testTag("back_to_signin_btn")
@@ -693,6 +820,16 @@ fun AuthScreen(
                             )
                         }
                     }
+                }
+
+                if (state.authMode == AuthMode.LOGIN || state.authMode == AuthMode.SIGN_UP) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = SupportInfo.APP_VERSION,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                        textAlign = TextAlign.Center
+                    )
                 }
 
                 Spacer(Modifier.height(24.dp))

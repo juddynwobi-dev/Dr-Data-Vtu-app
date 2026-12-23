@@ -118,6 +118,11 @@ class MainActivity : FragmentActivity() {
             }
         }
     }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.checkSessionExpiry()
+    }
 }
 
 @Composable
@@ -159,6 +164,9 @@ private fun DrDataRoot(viewModel: DrDataViewModel) {
                 onVerifyRecoveryOtp = viewModel::verifyRecoveryOtp,
                 onResendRecoveryOtp = viewModel::resendRecoveryOtp,
                 onCompletePasswordReset = viewModel::completePasswordReset,
+                onStartAuthEmailChange = viewModel::startAuthEmailChange,
+                onVerifyAuthEmailChangeOtp = viewModel::verifyAuthEmailChangeOtp,
+                onResendAuthEmailChangeOtp = viewModel::resendAuthEmailChangeOtp,
                 onEmailEdited = viewModel::clearAuthEmailError
             )
             AppStage.CREATE_PIN -> CreatePinScreen(

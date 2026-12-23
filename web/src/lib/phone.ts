@@ -61,11 +61,11 @@ export function formatNaira(amount: number): string {
 }
 
 export const SUPPORT_INFO = {
-  email: 'support@drdata.ng',
+  email: 'juddynwobi@gmail.com',
   emailSubject: 'Dr Data App Support Request',
   phoneDisplay: '07025070367',
   phoneIntl: '+2347025070367',
   whatsappUrl:
     'https://wa.me/2347025070367?text=Hello%20Dr%20Data%20Support%2C%20I%20need%20assistance.',
-  footer: 'Dr Data • Version 8.0.0',
+  footer: 'Dr Data • Version 9.0.0',
 };

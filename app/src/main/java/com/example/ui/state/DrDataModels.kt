@@ -53,7 +53,9 @@ enum class AuthMode {
     SIGN_UP_OTP,
     FORGOT_PASSWORD,
     FORGOT_OTP,
-    RESET_NEW_PASSWORD
+    RESET_NEW_PASSWORD,
+    CHANGE_EMAIL,
+    CHANGE_EMAIL_OTP
 }
 
 enum class TxFilter(val key: String, val label: String) {
