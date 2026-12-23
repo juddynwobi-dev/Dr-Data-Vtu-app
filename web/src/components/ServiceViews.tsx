@@ -281,6 +281,9 @@ export const AirtimeView: React.FC<{
         <PinConfirmModal
           title="Confirm Airtime Purchase"
           subtitle={`${network} ${formatNaira(numericAmount)} to ${normalizeNigerianPhone(phone)}`}
+          summaryLabel={`${network} Airtime`}
+          summaryAmount={formatNaira(numericAmount)}
+          summaryRecipient={normalizeNigerianPhone(phone)}
           providerCode={network}
           verifyPin={verifyPin}
           onClose={() => setConfirmOpen(false)}
@@ -317,6 +320,7 @@ export const DataView: React.FC<{
   const network = detected ?? manualNetwork;
   const [activeTab, setActiveTab] = useState('SME Data');
   const [pendingPlan, setPendingPlan] = useState<DataPlan | null>(null);
+  const [highlightedPlan, setHighlightedPlan] = useState<DataPlan | null>(null);
   const [phoneHintError, setPhoneHintError] = useState<string | null>(null);
   const [isOffline, setIsOffline] = useState(
     () => (typeof navigator !== 'undefined' ? !navigator.onLine : false),
@@ -376,6 +380,12 @@ export const DataView: React.FC<{
     [networkPlans, network, activeTab],
   );
 
+  useEffect(() => {
+    if (highlightedPlan && !visible.some((p) => p.id === highlightedPlan.id)) {
+      setHighlightedPlan(null);
+    }
+  }, [visible, highlightedPlan]);
+
   return (
     <div className="space-y-5 max-w-2xl">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -401,6 +411,7 @@ export const DataView: React.FC<{
                 onClick={() => {
                   setManualNetwork(t.code);
                   setActiveTab('SME Data');
+                  setHighlightedPlan(null);
                 }}
                 style={active ? { borderColor: networkAccentHex(t.code) } : undefined}
                 className={`rounded-2xl bg-white dark:bg-navy-surface p-3 flex flex-col items-center gap-2 transition ${
@@ -432,6 +443,7 @@ export const DataView: React.FC<{
               onChange={(e) => {
                 setManualNetwork(e.target.value);
                 setActiveTab('SME Data');
+                setHighlightedPlan(null);
               }}
               className="absolute inset-0 opacity-0 cursor-pointer"
             >
@@ -468,7 +480,10 @@ export const DataView: React.FC<{
                 <button
                   type="button"
                   key={tab}
-                  onClick={() => setActiveTab(tab)}
+                  onClick={() => {
+                    setActiveTab(tab);
+                    setHighlightedPlan(null);
+                  }}
                   className={`shrink-0 px-3 py-3 text-sm whitespace-nowrap border-b-[3px] transition ${
                     active
                       ? 'border-emerald-500 text-emerald-500 font-bold'
@@ -504,25 +519,21 @@ export const DataView: React.FC<{
           {visible.map((plan) => {
             const validityText =
               plan.validity.trim().replace(/^validity\s*:\s*/i, '') || 'Live plan';
+            const isSelected = highlightedPlan?.id === plan.id;
             return (
               <button
                 type="button"
                 key={plan.id}
                 onClick={() => {
-                  if (typeof navigator !== 'undefined' && !navigator.onLine) {
-                    setIsOffline(true);
-                    setOfflineNotice(OFFLINE_MESSAGE);
-                    return;
-                  }
-                  if (!isValidNigerianPhone(phone)) {
-                    setPhoneHintError('Enter a valid destination Nigerian phone number.');
-                    return;
-                  }
                   setOfflineNotice(null);
                   setPhoneHintError(null);
-                  setPendingPlan(plan);
+                  setHighlightedPlan(plan);
                 }}
-                className="w-full text-left rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline hover:border-emerald-500 px-4 py-3.5 flex items-center justify-between gap-3 transition"
+                className={`w-full text-left rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3 transition ${
+                  isSelected
+                    ? 'border-2 border-emerald-500 bg-emerald-500/10 dark:bg-emerald-500/15'
+                    : 'bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline hover:border-emerald-500/70'
+                }`}
               >
                 <div className="flex items-center gap-3.5 min-w-0">
                   <NetworkCircleLogo code={plan.network} size={44} />
@@ -538,8 +549,11 @@ export const DataView: React.FC<{
                     </div>
                   </div>
                 </div>
-                <div className="font-bold text-emerald-500 font-tabular shrink-0">
-                  {formatNaira(plan.price)}
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span className="font-bold text-emerald-500 font-tabular">
+                    {formatNaira(plan.price)}
+                  </span>
+                  {isSelected && <CheckCircle2 className="w-4 h-4 text-emerald-500" />}
                 </div>
               </button>
             );
@@ -547,10 +561,43 @@ export const DataView: React.FC<{
         </div>
       )}
 
+      {/* Sticky bottom Select a Bundle button */}
+      <div className="sticky bottom-0 -mx-1 px-1 pt-3 pb-2 bg-slate-50/95 dark:bg-navy-bg/95 backdrop-blur border-t border-slate-200/70 dark:border-navy-outline/60">
+        <button
+          type="button"
+          disabled={!highlightedPlan}
+          onClick={() => {
+            if (!highlightedPlan) return;
+            if (typeof navigator !== 'undefined' && !navigator.onLine) {
+              setIsOffline(true);
+              setOfflineNotice(OFFLINE_MESSAGE);
+              return;
+            }
+            if (!isValidNigerianPhone(phone)) {
+              setPhoneHintError('Enter a valid destination Nigerian phone number.');
+              return;
+            }
+            setOfflineNotice(null);
+            setPhoneHintError(null);
+            setPendingPlan(highlightedPlan);
+          }}
+          className={`w-full h-14 rounded-2xl text-sm font-bold transition ${
+            highlightedPlan
+              ? 'bg-emerald-500 hover:bg-emerald-600 text-white shadow-sm'
+              : 'bg-slate-200 dark:bg-navy-card text-slate-500 dark:text-slate-400 cursor-not-allowed'
+          }`}
+        >
+          {highlightedPlan ? `Buy ${formatNaira(highlightedPlan.price)}` : 'Select a Bundle'}
+        </button>
+      </div>
+
       {pendingPlan && (
         <PinConfirmModal
           title="Confirm Data Bundle"
           subtitle={`${pendingPlan.network} ${pendingPlan.sizeLabel} • ${formatNaira(pendingPlan.price)} to ${normalizeNigerianPhone(phone)}`}
+          summaryLabel={`${pendingPlan.network} ${pendingPlan.sizeLabel}`}
+          summaryAmount={formatNaira(pendingPlan.price)}
+          summaryRecipient={normalizeNigerianPhone(phone)}
           providerCode={pendingPlan.network}
           verifyPin={verifyPin}
           onClose={() => setPendingPlan(null)}
@@ -894,6 +941,9 @@ export const BillsView: React.FC<{
         <PinConfirmModal
           title={`Confirm ${pending.title}`}
           subtitle={`${pending.provider} • ${pending.recipient} • ${formatNaira(pending.amount)}`}
+          summaryLabel={pending.title}
+          summaryAmount={formatNaira(pending.amount)}
+          summaryRecipient={pending.recipient}
           providerCode={pending.provider}
           verifyPin={verifyPin}
           onClose={() => setPending(null)}

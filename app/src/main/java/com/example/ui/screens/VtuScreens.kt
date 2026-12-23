@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -429,6 +431,9 @@ fun AirtimeScreen(
         PinConfirmDialog(
             title = "Confirm Airtime Purchase",
             subtitle = "$selectedNetwork ${PhoneUtils.formatNaira(amount)} to ${PhoneUtils.normalizeNigerianPhone(phone)}",
+            summaryLabel = "$selectedNetwork Airtime",
+            summaryAmount = PhoneUtils.formatNaira(amount),
+            summaryRecipient = PhoneUtils.normalizeNigerianPhone(phone),
             providerCode = selectedNetwork,
             biometricEnabled = state.profile?.biometricEnabled == true,
             verifyPin = verifyPin,
@@ -477,12 +482,14 @@ fun DataBundlesScreen(
     var selectedTab by remember { mutableStateOf("SME Data") }
     var phone by remember { mutableStateOf(state.profile?.phone.orEmpty()) }
     var selectedPlan by remember { mutableStateOf<DataPlan?>(null) }
+    var highlightedPlan by remember { mutableStateOf<DataPlan?>(null) }
 
     val detected = remember(phone) { PhoneUtils.detectNetworkFromPhone(phone) }
     LaunchedEffect(detected) {
         if (detected != null && !detected.equals(selectedNetwork, ignoreCase = true)) {
             selectedNetwork = detected
             selectedTab = "SME Data"
+            highlightedPlan = null
         }
     }
 
@@ -505,15 +512,25 @@ fun DataBundlesScreen(
     val filteredPlans = remember(plansForNet, selectedNetwork, selectedTab) {
         ProviderCatalog.filterDataPlansByTab(selectedNetwork, selectedTab, plansForNet)
     }
+    LaunchedEffect(filteredPlans) {
+        if (highlightedPlan != null && filteredPlans.none { it.id == highlightedPlan?.id }) {
+            highlightedPlan = null
+        }
+    }
     val emerald = Color(0xFF10B981)
 
-    LazyColumn(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+            .background(MaterialTheme.colorScheme.background)
     ) {
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
         item {
             SubScreenHeader(
                 title = "Buy Data Bundle",
@@ -555,6 +572,7 @@ fun DataBundlesScreen(
                                 .clickable {
                                     selectedNetwork = tel.code
                                     selectedTab = "SME Data"
+                                    highlightedPlan = null
                                 }
                                 .then(
                                     if (active) Modifier.border(2.dp, accent, RoundedCornerShape(14.dp))
@@ -647,6 +665,7 @@ fun DataBundlesScreen(
                                             networkMenuOpen = false
                                             selectedNetwork = tel.code
                                             selectedTab = "SME Data"
+                                            highlightedPlan = null
                                         }
                                     )
                                 }
@@ -708,6 +727,7 @@ fun DataBundlesScreen(
                                     phone = b.identifier
                                     selectedNetwork = b.provider
                                     selectedTab = "SME Data"
+                                    highlightedPlan = null
                                     phoneHintError = null
                                 },
                                 label = { Text(b.label) }
@@ -739,7 +759,10 @@ fun DataBundlesScreen(
                             Column(
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
-                                    .clickable { selectedTab = tab }
+                                    .clickable {
+                                        selectedTab = tab
+                                        highlightedPlan = null
+                                    }
                                     .padding(horizontal = 12.dp)
                                     .testTag("data_tab_${tab.lowercase().replace("/", "_").replace(" ", "_")}"),
                                 horizontalAlignment = Alignment.CenterHorizontally
@@ -809,23 +832,36 @@ fun DataBundlesScreen(
                     val validityText = plan.validity.trim()
                         .replace(Regex("^validity\\s*:\\s*", RegexOption.IGNORE_CASE), "")
                         .ifBlank { "Live plan" }
+                    val isSelected = highlightedPlan?.id == plan.id
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable {
-                                if (!NetworkUtils.isOnline(context)) {
-                                    offlineTapError = NetworkUtils.OFFLINE_MESSAGE
-                                } else if (!PhoneUtils.isValidNigerianPhone(phone)) {
-                                    phoneHintError = "Enter a valid destination Nigerian phone number."
+                            .then(
+                                if (isSelected) {
+                                    Modifier.border(2.dp, emerald, RoundedCornerShape(16.dp))
                                 } else {
-                                    offlineTapError = null
-                                    phoneHintError = null
-                                    selectedPlan = plan
+                                    Modifier.border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.16f),
+                                        RoundedCornerShape(16.dp)
+                                    )
                                 }
+                            )
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable {
+                                offlineTapError = null
+                                phoneHintError = null
+                                highlightedPlan = plan
                             }
                             .testTag("data_plan_${plan.id}"),
                         shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (isSelected) {
+                                emerald.copy(alpha = 0.10f)
+                            } else {
+                                MaterialTheme.colorScheme.surface
+                            }
+                        )
                     ) {
                         Row(
                             modifier = Modifier
@@ -873,13 +909,90 @@ fun DataBundlesScreen(
                                 )
                             }
                             Spacer(Modifier.width(10.dp))
-                            Text(
-                                text = PhoneUtils.formatNaira(plan.price),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = emerald,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = PhoneUtils.formatNaira(plan.price),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = emerald,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Filled.CheckCircle,
+                                        contentDescription = "Selected bundle",
+                                        tint = emerald,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                         }
+                    }
+                }
+            }
+        }
+        }
+
+        // Sticky bottom bundle selection/action button
+        Surface(
+            color = MaterialTheme.colorScheme.background,
+            tonalElevation = 2.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+            ) {
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    val activeBundle = highlightedPlan
+                    Button(
+                        onClick = {
+                            val plan = activeBundle ?: return@Button
+                            if (!NetworkUtils.isOnline(context)) {
+                                offlineTapError = NetworkUtils.OFFLINE_MESSAGE
+                            } else if (!PhoneUtils.isValidNigerianPhone(phone)) {
+                                phoneHintError = "Enter a valid destination Nigerian phone number."
+                            } else {
+                                offlineTapError = null
+                                phoneHintError = null
+                                selectedPlan = plan
+                            }
+                        },
+                        enabled = activeBundle != null,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = emerald,
+                            contentColor = Color.White,
+                            disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
+                            disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(54.dp)
+                            .testTag("data_select_bundle_btn")
+                    ) {
+                        Text(
+                            text = if (activeBundle != null) {
+                                "Buy ${PhoneUtils.formatNaira(activeBundle.price)}"
+                            } else {
+                                "Select a Bundle"
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
@@ -890,6 +1003,9 @@ fun DataBundlesScreen(
         PinConfirmDialog(
             title = "Confirm Data Bundle",
             subtitle = "${plan.network} ${plan.sizeLabel} (${plan.category}) • ${PhoneUtils.formatNaira(plan.price)} to ${PhoneUtils.normalizeNigerianPhone(phone)}",
+            summaryLabel = "${plan.network} ${plan.sizeLabel}",
+            summaryAmount = PhoneUtils.formatNaira(plan.price),
+            summaryRecipient = PhoneUtils.normalizeNigerianPhone(phone),
             providerCode = plan.network,
             biometricEnabled = state.profile?.biometricEnabled == true,
             verifyPin = verifyPin,
@@ -1124,6 +1240,9 @@ private fun ElectricityTabContent(
         PinConfirmDialog(
             title = "Confirm Electricity Payment",
             subtitle = "$selectedDisco $meterType • $meterNumber • ${PhoneUtils.formatNaira(amount)}",
+            summaryLabel = "$selectedDisco $meterType",
+            summaryAmount = PhoneUtils.formatNaira(amount),
+            summaryRecipient = meterNumber,
             providerCode = selectedDisco,
             biometricEnabled = state.profile?.biometricEnabled == true,
             verifyPin = verifyPin,
@@ -1285,6 +1404,9 @@ private fun CableTvTabContent(
         PinConfirmDialog(
             title = "Confirm Cable TV Renewal",
             subtitle = "${plan.name} for $smartcard • ${PhoneUtils.formatNaira(plan.price)}",
+            summaryLabel = plan.name,
+            summaryAmount = PhoneUtils.formatNaira(plan.price),
+            summaryRecipient = smartcard,
             providerCode = selectedProvider,
             biometricEnabled = state.profile?.biometricEnabled == true,
             verifyPin = verifyPin,
@@ -1410,6 +1532,9 @@ private fun EducationTabContent(
         PinConfirmDialog(
             title = "Confirm Exam PIN Order",
             subtitle = "${selected.name} x$quantity • ${PhoneUtils.formatNaira(total)}",
+            summaryLabel = "${selected.name} x$quantity",
+            summaryAmount = PhoneUtils.formatNaira(total),
+            summaryRecipient = profileCode.ifBlank { selected.code },
             providerCode = selected.code,
             biometricEnabled = state.profile?.biometricEnabled == true,
             verifyPin = verifyPin,

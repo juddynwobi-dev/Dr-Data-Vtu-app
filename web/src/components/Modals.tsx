@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { CheckCircle2, Clock, Copy, Mail, MessageCircle, Phone, Share2, ShieldCheck, X, XCircle } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { CheckCircle2, Clock, Copy, Delete, Mail, MessageCircle, Phone, Share2, ShieldCheck, X, XCircle } from 'lucide-react';
 import { formatNaira, SUPPORT_INFO } from '../lib/phone';
 import type { TransactionRecord } from '../lib/catalog';
 import { ProviderBadge } from './Badges';
@@ -89,16 +89,28 @@ export const PinConfirmModal: React.FC<{
   title: string;
   subtitle: string;
   providerCode?: string;
+  summaryLabel?: string;
+  summaryAmount?: string;
+  summaryRecipient?: string;
   verifyPin: (pin: string) => boolean | Promise<boolean>;
   onConfirm: () => void;
   onClose: () => void;
-}> = ({ title, subtitle, providerCode, verifyPin, onConfirm, onClose }) => {
+}> = ({
+  subtitle,
+  summaryLabel,
+  summaryAmount,
+  summaryRecipient,
+  verifyPin,
+  onConfirm,
+  onClose,
+}) => {
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
   const [checking, setChecking] = useState(false);
+  const [keypadOpen, setKeypadOpen] = useState(true);
 
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submit = async (e?: React.FormEvent) => {
+    e?.preventDefault();
     if (pin.length !== 4) {
       setError('Enter your 4-digit Transaction PIN.');
       return;
@@ -114,56 +126,179 @@ export const PinConfirmModal: React.FC<{
     }
   };
 
+  const appendDigit = (digit: string) => {
+    if (pin.length < 4) {
+      setPin((prev) => prev + digit);
+      setError('');
+    }
+  };
+
+  const backspace = () => {
+    setPin((prev) => prev.slice(0, -1));
+    setError('');
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key >= '0' && e.key <= '9') {
+        appendDigit(e.key);
+      } else if (e.key === 'Backspace') {
+        backspace();
+      } else if (e.key === 'Enter' && pin.length === 4) {
+        void submit();
+      } else if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
-      <form
-        onSubmit={submit}
-        className="w-full max-w-sm rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-6 space-y-4 shadow-2xl"
+    <div
+      className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full sm:max-w-md rounded-t-[28px] sm:rounded-[28px] bg-[#0C2A35] text-white shadow-2xl overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-start justify-between">
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="w-5 h-5 text-brand" />
-            <h3 className="font-bold text-base">{title}</h3>
+        <div className="p-5 sm:p-6 space-y-5">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-full bg-[#134148] flex items-center justify-center">
+                <ShieldCheck className="w-5 h-5 text-emerald-500" />
+              </div>
+              <h3 className="font-bold text-lg text-white">Transaction PIN</h3>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close"
+              className="p-2 rounded-full hover:bg-white/10 transition"
+            >
+              <X className="w-5 h-5 text-white/90" />
+            </button>
           </div>
-          <button type="button" onClick={onClose} className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-navy-card">
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-        <div className="flex items-center gap-3">
-          {providerCode && <ProviderBadge code={providerCode} size="md" />}
-          <p className="text-xs text-slate-500 dark:text-slate-400">{subtitle}</p>
-        </div>
-        <input
-          type="password"
-          inputMode="numeric"
-          maxLength={4}
-          autoFocus
-          value={pin}
-          onChange={(e) => {
-            setPin(e.target.value.replace(/\D/g, '').slice(0, 4));
-            setError('');
-          }}
-          placeholder="••••"
-          className="w-full text-center tracking-[0.5em] text-xl font-mono rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-4 py-3 focus:outline-none focus:ring-2 focus:ring-brand"
-        />
-        {error && <p className="text-xs text-red-500">{error}</p>}
-        <div className="flex gap-2">
+
+          <div className="rounded-2xl bg-[#173353] px-4 py-3.5 flex items-center justify-between gap-3">
+            {summaryLabel || summaryAmount ? (
+              <>
+                <div className="min-w-0 space-y-0.5">
+                  {summaryLabel && (
+                    <div className="text-sm text-white/90 font-medium truncate">{summaryLabel}</div>
+                  )}
+                  {summaryAmount && (
+                    <div className="text-xl font-extrabold text-emerald-500 font-tabular">
+                      {summaryAmount}
+                    </div>
+                  )}
+                </div>
+                {summaryRecipient && (
+                  <div className="text-sm font-semibold text-white shrink-0 truncate max-w-[48%]">
+                    {summaryRecipient}
+                  </div>
+                )}
+              </>
+            ) : (
+              <p className="text-sm text-white/90">{subtitle}</p>
+            )}
+          </div>
+
+          <div className="text-center space-y-1.5 pt-1">
+            <h4 className="font-bold text-base text-white">Enter 4-Digit Transaction PIN</h4>
+            <p className="text-xs text-[#9FB6BF]">Verify your identity to authorize this transaction</p>
+          </div>
+
+          <div
+            className="flex items-center justify-center gap-3 cursor-pointer"
+            onClick={() => setKeypadOpen(true)}
+          >
+            {[0, 1, 2, 3].map((idx) => {
+              const filled = idx < pin.length;
+              const active = idx === pin.length && pin.length < 4;
+              return (
+                <div
+                  key={idx}
+                  className={`w-14 h-14 rounded-[14px] flex items-center justify-center bg-white/[0.03] transition ${
+                    active
+                      ? 'border-2 border-emerald-500'
+                      : filled
+                        ? 'border border-emerald-500/70'
+                        : 'border border-[#3E5E6B]'
+                  }`}
+                >
+                  {filled ? (
+                    <span className="w-3 h-3 rounded-full bg-white" />
+                  ) : active ? (
+                    <span className="w-0.5 h-6 bg-emerald-500 rounded-full" />
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+
+          {error && <p className="text-xs text-red-300 text-center">{error}</p>}
+
           <button
             type="button"
-            onClick={onClose}
-            className="flex-1 rounded-xl border border-slate-300 dark:border-navy-outline py-2.5 text-sm font-medium"
+            disabled={pin.length !== 4 || checking}
+            onClick={() => void submit()}
+            className={`w-full h-[52px] rounded-[14px] font-bold text-sm transition ${
+              pin.length === 4 && !checking
+                ? 'bg-emerald-500 hover:bg-emerald-600 text-white'
+                : 'bg-[#39565E] text-[#9EB3B8] cursor-not-allowed'
+            }`}
           >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            disabled={checking}
-            className="flex-1 rounded-xl bg-brand hover:bg-brand-dark disabled:opacity-60 text-white py-2.5 text-sm font-semibold"
-          >
-            {checking ? 'Verifying...' : 'Confirm & Pay'}
+            {checking ? 'Verifying...' : 'Verify PIN'}
           </button>
         </div>
-      </form>
+
+        {keypadOpen && (
+          <div className="bg-[#08202A] px-2.5 pb-3 pt-2 space-y-2">
+            <div className="flex items-center justify-between px-2.5 py-1">
+              <div className="flex items-center gap-2 text-xs font-semibold text-white/85">
+                <ShieldCheck className="w-4 h-4 text-emerald-500" />
+                <span>Secure Numeric Keypad</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => (pin.length === 4 ? void submit() : setKeypadOpen(false))}
+                className="text-xs font-bold text-emerald-500 px-2 py-1"
+              >
+                Done
+              </button>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => appendDigit(d)}
+                  className="h-[52px] rounded-xl bg-[#11313D] hover:bg-[#194353] active:scale-[0.98] text-white text-xl font-bold transition"
+                >
+                  {d}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => appendDigit('0')}
+                className="col-span-2 h-[52px] rounded-xl bg-[#11313D] hover:bg-[#194353] active:scale-[0.98] text-white text-xl font-bold transition"
+              >
+                0
+              </button>
+              <button
+                type="button"
+                onClick={backspace}
+                aria-label="Backspace"
+                className="h-[52px] rounded-xl bg-[#11313D] hover:bg-[#194353] active:scale-[0.98] text-white flex items-center justify-center transition"
+              >
+                <Delete className="w-5 h-5" />
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 };

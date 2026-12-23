@@ -100,6 +100,9 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            splashScreen.setOnExitAnimationListener { splashView -> splashView.remove() }
+        }
         // Keep FLAG_SECURE enabled in release builds to block screenshots/recents capture,
         // while allowing debug/streaming preview emulators to render the UI.
         if (!BuildConfig.DEBUG) {

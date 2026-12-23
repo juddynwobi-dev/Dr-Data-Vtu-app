@@ -1,9 +1,7 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -94,11 +92,6 @@ fun SplashScreen() {
         animationSpec = spring(dampingRatio = 0.62f, stiffness = 220f),
         label = "logo_scale"
     )
-    val ringProgress by animateFloatAsState(
-        targetValue = if (popped) 1f else 0f,
-        animationSpec = tween(durationMillis = 950, easing = FastOutSlowInEasing),
-        label = "splash_ring_progress"
-    )
     LaunchedEffect(Unit) { popped = true }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -147,12 +140,10 @@ fun SplashScreen() {
             )
             Spacer(Modifier.height(30.dp))
             CircularProgressIndicator(
-                progress = { ringProgress },
                 color = AccentGold,
                 trackColor = Color.White.copy(alpha = 0.22f),
                 strokeWidth = 3.dp,
                 strokeCap = StrokeCap.Round,
-                gapSize = 0.dp,
                 modifier = Modifier.size(34.dp)
             )
         }

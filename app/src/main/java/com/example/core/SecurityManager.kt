@@ -35,6 +35,13 @@ class SecureStorage(context: Context) {
         }
     }
 
+    private val bootHints: SharedPreferences by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        appContext.getSharedPreferences("dr_data_boot_hints", Context.MODE_PRIVATE)
+    }
+
+    /** Fast non-Keystore check to avoid stalling fresh-install cold starts before Sign In. */
+    fun hasSavedSessionHint(): Boolean = bootHints.getBoolean(KEY_HAS_SAVED_SESSION, false)
+
     /** Call from a background thread (Dispatchers.IO) during startup to warm Keystore off the UI thread. */
     fun warmUp() {
         prefs
@@ -65,6 +72,8 @@ class SecureStorage(context: Context) {
             .putString("sb_user_id", userId)
             .putString("sb_email", email)
             .apply()
+        val hasSession = !accessToken.isNullOrBlank() && !userId.isNullOrBlank()
+        bootHints.edit().putBoolean(KEY_HAS_SAVED_SESSION, hasSession).apply()
     }
 
     fun getAccessToken(): String? = prefs.getString("sb_access_token", null)
@@ -79,6 +88,7 @@ class SecureStorage(context: Context) {
     fun getSessionSignInTimestamp(): Long = prefs.getLong(KEY_SIGNED_IN_AT_MS, 0L)
 
     fun clearSession() {
+        bootHints.edit().putBoolean(KEY_HAS_SAVED_SESSION, false).apply()
         prefs.edit()
             .remove("sb_access_token")
             .remove("sb_refresh_token")
@@ -99,6 +109,7 @@ class SecureStorage(context: Context) {
     companion object {
         const val SESSION_MAX_AGE_MS = 3L * 60L * 60L * 1000L // 3 hours
         private const val KEY_SIGNED_IN_AT_MS = "sb_signed_in_at_ms"
+        private const val KEY_HAS_SAVED_SESSION = "has_saved_session"
 
         fun sha256Hex(input: String): String {
             val md = MessageDigest.getInstance("SHA-256")

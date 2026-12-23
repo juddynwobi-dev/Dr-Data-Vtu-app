@@ -70,7 +70,49 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
     init {
         viewModelScope.launch {
             val startMs = System.currentTimeMillis()
-            // Perform all disk/Keystore/security checks off the main thread so the splash renders immediately.
+            val hasSessionHint = withContext(Dispatchers.IO) {
+                secureStorage.hasSavedSessionHint()
+            }
+
+            if (!hasSessionHint) {
+                // Fresh install or logged-out launch: never block Splash -> Sign In on Keystore init.
+                _uiState.update { it.copy(isLiveBackend = SupabaseService.isLiveConfigured) }
+                launch(Dispatchers.IO) {
+                    secureStorage.warmUp()
+                    SupabaseService.attachTokenStore(object : TokenStore {
+                        override fun getAccessToken(): String? = secureStorage.getAccessToken()
+                        override fun getRefreshToken(): String? = secureStorage.getRefreshToken()
+                        override fun saveTokens(accessToken: String, refreshToken: String?) {
+                            secureStorage.saveSessionTokens(
+                                accessToken = accessToken,
+                                refreshToken = refreshToken ?: secureStorage.getRefreshToken(),
+                                userId = secureStorage.getLastUserId(),
+                                email = secureStorage.getLastEmail()
+                            )
+                        }
+                        override fun clearTokens() {
+                            secureStorage.clearSession()
+                        }
+                    })
+                    val darkMode = secureStorage.getDarkModeOverride()
+                    val warning = SecurityGuards.detectInstrumentationRisk()
+                    _uiState.update {
+                        it.copy(
+                            darkModeOverride = darkMode,
+                            securityWarning = warning
+                        )
+                    }
+                }
+                val elapsedMs = System.currentTimeMillis() - startMs
+                val remainingMs = (850L - elapsedMs).coerceAtLeast(0L)
+                if (remainingMs > 0L) delay(remainingMs)
+                if (_uiState.value.stage == AppStage.SPLASH) {
+                    _uiState.update { it.copy(stage = AppStage.AUTH) }
+                }
+                return@launch
+            }
+
+            // Returning user with saved session hint: perform disk/Keystore/security checks off the main thread.
             val boot = withContext(Dispatchers.IO) {
                 secureStorage.warmUp()
                 SupabaseService.attachTokenStore(object : TokenStore {
@@ -105,9 +147,9 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
 
-            // Ensure splash ring completes cleanly without stacking unnecessary delay after slow first-boot I/O.
+            // Keep splash brief without stacking unnecessary delay after slow cold-start I/O.
             val elapsedMs = System.currentTimeMillis() - startMs
-            val remainingMs = (1050L - elapsedMs).coerceAtLeast(0L)
+            val remainingMs = (850L - elapsedMs).coerceAtLeast(0L)
             if (remainingMs > 0L) delay(remainingMs)
 
             val savedUid = boot.savedUid
