@@ -1,11 +1,13 @@
 name: Build & Release Dr Data v10.0.0
 
 on:
-  push:
-    branches:
-      - '**'
-    tags:
-      - 'v*'
+  # Automatic push trigger paused so commits like README.md don't trigger a build/release.
+  # Uncomment the block below when you want pushes to build and release v10.0.0 again.
+  # push:
+  #   branches:
+  #     - '**'
+  #   tags:
+  #     - 'v*'
   workflow_dispatch:
     inputs:
       release_tag:
