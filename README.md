@@ -1,6 +1,14 @@
-# Dr Data
-
-**Dr Data** (`com.drdata.app`) is a Nigerian VTU and bills payment app available for **Android** (Kotlin & Jetpack Compose) and **Web** (React, TypeScript & Vite). It lets users buy data bundles, airtime, electricity tokens, cable TV subscriptions, and exam PINs from live pricing.
+<table>
+  <tr>
+    <td>
+      <img src="web/public/dr-data-icon.png" alt="Dr Data Logo" width="112" height="112" />
+    </td>
+    <td>
+      <h1>Dr Data</h1>
+      <p><strong>Dr Data</strong> (<code>com.drdata.app</code>) is a Nigerian VTU and bills payment app available for <strong>Android</strong> (Kotlin &amp; Jetpack Compose) and <strong>Web</strong> (React, TypeScript &amp; Vite). It lets users buy data bundles, airtime, electricity tokens, cable TV subscriptions, and exam PINs from live pricing.</p>
+    </td>
+  </tr>
+</table>
 
 - **Current Version:** `10.0.0` (`versionCode = 11`)
 - **Application ID:** `com.drdata.app`
