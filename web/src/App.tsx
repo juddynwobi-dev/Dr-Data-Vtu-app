@@ -1335,10 +1335,10 @@ export function App() {
               <div className="relative">
                 <input
                   type="tel"
-                  maxLength={18}
+                  maxLength={11}
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
-                  placeholder="Phone (e.g. +234 803 123 4567)"
+                  placeholder="Nigerian Phone (up to 11 chars)"
                   className="w-full rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-4 py-3 pr-24 text-sm font-mono"
                 />
                 <div className="absolute right-3 top-1/2 -translate-y-1/2">

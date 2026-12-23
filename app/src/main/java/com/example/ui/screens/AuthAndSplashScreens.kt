@@ -588,9 +588,8 @@ fun AuthScreen(
                         if (state.authMode == AuthMode.SIGN_UP) {
                             OutlinedTextField(
                                 value = phone,
-                                onValueChange = { if (it.length <= 18) phone = it },
-                                label = { Text("Nigerian Phone (up to 18 chars)") },
-                                placeholder = { Text("+234 803 123 4567") },
+                                onValueChange = { if (it.length <= 11) phone = it },
+                                label = { Text("Nigerian Phone (up to 11 chars)") },
                                 leadingIcon = { Icon(Icons.Filled.Phone, contentDescription = null) },
                                 trailingIcon = {
                                     if (detectedNetwork != null) {
