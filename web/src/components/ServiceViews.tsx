@@ -43,7 +43,7 @@ import {
   normalizeNigerianPhone,
 } from '../lib/phone';
 import { NetworkCircleLogo, NetworkPill, ProviderBadge } from './Badges';
-import { CustomerSupportCard, PinConfirmModal } from './Modals';
+import { CustomerSupportCard, DataPlanTitle, PinConfirmModal } from './Modals';
 
 interface PurchasePayload {
   serviceType: TransactionRecord['serviceType'];
@@ -535,22 +535,28 @@ export const DataView: React.FC<{
                     : 'bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline hover:border-emerald-500/70'
                 }`}
               >
-                <div className="flex items-center gap-3.5 min-w-0">
+                <div className="flex items-center gap-3.5 min-w-0 flex-1">
                   <NetworkCircleLogo code={plan.network} size={44} />
-                  <div className="min-w-0 space-y-1">
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="text-slate-900 dark:text-white">
+                      <DataPlanTitle
+                        text={plan.sizeLabel}
+                        sizeClassName="text-[18px] font-extrabold"
+                        baseClassName="text-sm font-semibold"
+                      />
+                    </div>
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-bold text-sm truncate">{plan.sizeLabel}</span>
                       <span className="rounded-md bg-slate-100 dark:bg-navy-card px-2 py-0.5 text-[10px] font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap">
                         {plan.category}
                       </span>
-                    </div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400">
-                      Validity: {validityText}
+                      <span className="text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                        Validity: {validityText}
+                      </span>
                     </div>
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
-                  <span className="font-bold text-emerald-500 font-tabular">
+                  <span className="text-[15px] font-bold text-emerald-500 font-tabular">
                     {formatNaira(plan.price)}
                   </span>
                   {isSelected && <CheckCircle2 className="w-4 h-4 text-emerald-500" />}
@@ -591,13 +597,21 @@ export const DataView: React.FC<{
         </button>
       </div>
 
-      {pendingPlan && (
+      {pendingPlan && (() => {
+        const displayPlanName = pendingPlan.sizeLabel.toLowerCase().includes(pendingPlan.network.toLowerCase())
+          ? pendingPlan.sizeLabel
+          : `${pendingPlan.network} ${pendingPlan.sizeLabel}`;
+        const confirmValidity =
+          pendingPlan.validity.trim().replace(/^validity\s*:\s*/i, '') || 'Live plan';
+        return (
         <PinConfirmModal
           title="Confirm Data Bundle"
-          subtitle={`${pendingPlan.network} ${pendingPlan.sizeLabel} • ${formatNaira(pendingPlan.price)} to ${normalizeNigerianPhone(phone)}`}
-          summaryLabel={`${pendingPlan.network} ${pendingPlan.sizeLabel}`}
+          subtitle={`${displayPlanName} • ${formatNaira(pendingPlan.price)} to ${normalizeNigerianPhone(phone)}`}
+          summaryLabel={displayPlanName}
           summaryAmount={formatNaira(pendingPlan.price)}
           summaryRecipient={normalizeNigerianPhone(phone)}
+          summaryBadge={pendingPlan.category}
+          summaryValidity={confirmValidity}
           providerCode={pendingPlan.network}
           verifyPin={verifyPin}
           onClose={() => setPendingPlan(null)}
@@ -616,7 +630,8 @@ export const DataView: React.FC<{
             });
           }}
         />
-      )}
+        );
+      })()}
     </div>
   );
 };

@@ -83,6 +83,7 @@ import com.example.ui.components.NetworkCircleLogo
 import com.example.ui.components.NetworkDetectedPill
 import com.example.ui.components.PinConfirmDialog
 import com.example.ui.components.ProviderBadge
+import com.example.ui.components.buildDataPlanTitle
 import com.example.ui.state.DrDataUiState
 import com.example.ui.theme.StatusSuccess
 
@@ -452,6 +453,7 @@ fun AirtimeScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DataBundlesScreen(
     state: DrDataUiState,
@@ -873,20 +875,23 @@ fun DataBundlesScreen(
                             Spacer(Modifier.width(14.dp))
                             Column(
                                 modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                Text(
+                                    text = buildDataPlanTitle(
+                                        plan.sizeLabel,
+                                        sizeFontSize = 18.sp,
+                                        baseFontSize = 14.sp
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    lineHeight = 22.sp,
+                                    maxLines = 2
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    itemVerticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = plan.sizeLabel,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
-                                    )
                                     Surface(
                                         shape = RoundedCornerShape(8.dp),
                                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
@@ -901,12 +906,13 @@ fun DataBundlesScreen(
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                         )
                                     }
+                                    Text(
+                                        text = "Validity: $validityText",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
                                 }
-                                Text(
-                                    text = "Validity: $validityText",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
                             }
                             Spacer(Modifier.width(10.dp))
                             Row(
@@ -915,7 +921,7 @@ fun DataBundlesScreen(
                             ) {
                                 Text(
                                     text = PhoneUtils.formatNaira(plan.price),
-                                    style = MaterialTheme.typography.titleMedium,
+                                    style = MaterialTheme.typography.bodyMedium,
                                     color = emerald,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -1000,12 +1006,22 @@ fun DataBundlesScreen(
     }
 
     selectedPlan?.let { plan ->
+        val displayPlanName = if (plan.sizeLabel.contains(plan.network, ignoreCase = true)) {
+            plan.sizeLabel
+        } else {
+            "${plan.network} ${plan.sizeLabel}"
+        }
+        val confirmValidity = plan.validity.trim()
+            .replace(Regex("^validity\\s*:\\s*", RegexOption.IGNORE_CASE), "")
+            .ifBlank { "Live plan" }
         PinConfirmDialog(
             title = "Confirm Data Bundle",
-            subtitle = "${plan.network} ${plan.sizeLabel} (${plan.category}) • ${PhoneUtils.formatNaira(plan.price)} to ${PhoneUtils.normalizeNigerianPhone(phone)}",
-            summaryLabel = "${plan.network} ${plan.sizeLabel}",
+            subtitle = "$displayPlanName (${plan.category}) • ${PhoneUtils.formatNaira(plan.price)} to ${PhoneUtils.normalizeNigerianPhone(phone)}",
+            summaryLabel = displayPlanName,
             summaryAmount = PhoneUtils.formatNaira(plan.price),
             summaryRecipient = PhoneUtils.normalizeNigerianPhone(phone),
+            summaryBadge = plan.category,
+            summaryValidity = confirmValidity,
             providerCode = plan.network,
             biometricEnabled = state.profile?.biometricEnabled == true,
             verifyPin = verifyPin,

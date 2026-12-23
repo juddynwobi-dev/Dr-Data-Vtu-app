@@ -85,6 +85,29 @@ export const CustomerSupportCard: React.FC<{ onToast: (msg: string) => void }> =
   );
 };
 
+const DATA_SIZE_REGEX = /(\b\d+(?:\.\d+)?\s*(?:MB|GB|TB)\b)/i;
+
+export const DataPlanTitle: React.FC<{
+  text: string;
+  sizeClassName?: string;
+  baseClassName?: string;
+}> = ({ text, sizeClassName = 'text-[18px] font-extrabold', baseClassName = 'text-sm font-semibold' }) => {
+  const match = text.match(DATA_SIZE_REGEX);
+  if (!match || match.index === undefined) {
+    return <span className={`${sizeClassName} leading-snug break-words`}>{text}</span>;
+  }
+  const before = text.slice(0, match.index);
+  const size = match[0];
+  const after = text.slice(match.index + size.length);
+  return (
+    <span className="leading-snug break-words">
+      {before && <span className={baseClassName}>{before}</span>}
+      <span className={sizeClassName}>{size}</span>
+      {after && <span className={baseClassName}>{after}</span>}
+    </span>
+  );
+};
+
 export const PinConfirmModal: React.FC<{
   title: string;
   subtitle: string;
@@ -92,6 +115,8 @@ export const PinConfirmModal: React.FC<{
   summaryLabel?: string;
   summaryAmount?: string;
   summaryRecipient?: string;
+  summaryBadge?: string;
+  summaryValidity?: string;
   verifyPin: (pin: string) => boolean | Promise<boolean>;
   onConfirm: () => void;
   onClose: () => void;
@@ -100,6 +125,8 @@ export const PinConfirmModal: React.FC<{
   summaryLabel,
   summaryAmount,
   summaryRecipient,
+  summaryBadge,
+  summaryValidity,
   verifyPin,
   onConfirm,
   onClose,
@@ -181,12 +208,48 @@ export const PinConfirmModal: React.FC<{
             </button>
           </div>
 
-          <div className="rounded-2xl bg-[#173353] px-4 py-3.5 flex items-center justify-between gap-3">
-            {summaryLabel || summaryAmount ? (
-              <>
+          <div className="rounded-2xl bg-[#173353] px-4 py-3.5">
+            {summaryBadge || summaryValidity ? (
+              <div className="space-y-2">
+                {summaryLabel && (
+                  <div className="text-white">
+                    <DataPlanTitle
+                      text={summaryLabel}
+                      sizeClassName="text-[19px] font-extrabold"
+                      baseClassName="text-[15px] font-semibold"
+                    />
+                  </div>
+                )}
+                <div className="flex items-center gap-2 flex-wrap">
+                  {summaryBadge && (
+                    <span className="rounded-md bg-white/15 px-2 py-0.5 text-[10px] font-semibold text-white/90 whitespace-nowrap">
+                      {summaryBadge}
+                    </span>
+                  )}
+                  {summaryValidity && (
+                    <span className="text-xs text-[#9FB6BF] whitespace-nowrap">
+                      Validity: {summaryValidity}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center justify-between gap-3 pt-0.5">
+                  {summaryAmount && (
+                    <div className="text-base font-extrabold text-emerald-500 font-tabular">
+                      {summaryAmount}
+                    </div>
+                  )}
+                  {summaryRecipient && (
+                    <div className="text-sm font-semibold text-white shrink-0 truncate max-w-[55%]">
+                      {summaryRecipient}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : summaryLabel || summaryAmount ? (
+              <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0 space-y-0.5">
                   {summaryLabel && (
-                    <div className="text-sm text-white/90 font-medium truncate">{summaryLabel}</div>
+                    <div className="text-sm text-white/90 font-medium break-words">{summaryLabel}</div>
                   )}
                   {summaryAmount && (
                     <div className="text-xl font-extrabold text-emerald-500 font-tabular">
@@ -199,7 +262,7 @@ export const PinConfirmModal: React.FC<{
                     {summaryRecipient}
                   </div>
                 )}
-              </>
+              </div>
             ) : (
               <p className="text-sm text-white/90">{subtitle}</p>
             )}

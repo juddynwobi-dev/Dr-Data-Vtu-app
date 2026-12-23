@@ -11,6 +11,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -52,12 +54,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -76,6 +82,39 @@ private val SheetDisabledBtnBg = Color(0xFF39565E)
 private val SheetDisabledBtnFg = Color(0xFF9EB3B8)
 private val SheetMutedText = Color(0xFF9FB6BF)
 
+private val DATA_SIZE_REGEX = Regex("""\b\d+(?:\.\d+)?\s*(?:MB|GB|TB)\b""", RegexOption.IGNORE_CASE)
+
+/** Renders the full plan name with any data size token (e.g., 1GB, 500MB) as the largest text. */
+fun buildDataPlanTitle(
+    planName: String,
+    sizeFontSize: TextUnit = 19.sp,
+    baseFontSize: TextUnit = 15.sp
+): AnnotatedString = buildAnnotatedString {
+    val match = DATA_SIZE_REGEX.find(planName)
+    if (match == null) {
+        pushStyle(SpanStyle(fontSize = sizeFontSize, fontWeight = FontWeight.Bold))
+        append(planName)
+        pop()
+        return@buildAnnotatedString
+    }
+    val before = planName.substring(0, match.range.first)
+    val sizeText = planName.substring(match.range)
+    val after = planName.substring(match.range.last + 1)
+    if (before.isNotEmpty()) {
+        pushStyle(SpanStyle(fontSize = baseFontSize, fontWeight = FontWeight.SemiBold))
+        append(before)
+        pop()
+    }
+    pushStyle(SpanStyle(fontSize = sizeFontSize, fontWeight = FontWeight.ExtraBold))
+    append(sizeText)
+    pop()
+    if (after.isNotEmpty()) {
+        pushStyle(SpanStyle(fontSize = baseFontSize, fontWeight = FontWeight.SemiBold))
+        append(after)
+        pop()
+    }
+}
+
 @Composable
 fun PinConfirmDialog(
     title: String,
@@ -87,7 +126,9 @@ fun PinConfirmDialog(
     providerCode: String? = null,
     summaryLabel: String? = null,
     summaryAmount: String? = null,
-    summaryRecipient: String? = null
+    summaryRecipient: String? = null,
+    summaryBadge: String? = null,
+    summaryValidity: String? = null
 ) {
     val context = LocalContext.current
     val canUseBiometrics = remember(biometricEnabled, context) {
@@ -160,6 +201,8 @@ fun PinConfirmDialog(
                             summaryLabel = summaryLabel,
                             summaryAmount = summaryAmount,
                             summaryRecipient = summaryRecipient,
+                            summaryBadge = summaryBadge,
+                            summaryValidity = summaryValidity,
                             errorMessage = error,
                             onDismiss = onDismiss,
                             onUsePin = {
@@ -175,6 +218,8 @@ fun PinConfirmDialog(
                             summaryLabel = summaryLabel,
                             summaryAmount = summaryAmount,
                             summaryRecipient = summaryRecipient,
+                            summaryBadge = summaryBadge,
+                            summaryValidity = summaryValidity,
                             pin = pin,
                             errorMessage = error,
                             canUseBiometrics = canUseBiometrics,
@@ -206,19 +251,94 @@ fun PinConfirmDialog(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PaymentSummaryCard(
     subtitle: String,
     summaryLabel: String?,
     summaryAmount: String?,
-    summaryRecipient: String?
+    summaryRecipient: String?,
+    summaryBadge: String? = null,
+    summaryValidity: String? = null
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
         color = SheetSummaryBg
     ) {
-        if (!summaryLabel.isNullOrBlank() || !summaryAmount.isNullOrBlank()) {
+        if (!summaryBadge.isNullOrBlank() || !summaryValidity.isNullOrBlank()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (!summaryLabel.isNullOrBlank()) {
+                    Text(
+                        text = buildDataPlanTitle(summaryLabel, sizeFontSize = 19.sp, baseFontSize = 15.sp),
+                        color = Color.White,
+                        lineHeight = 23.sp,
+                        maxLines = 2
+                    )
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (!summaryBadge.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color.White.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = summaryBadge,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White.copy(alpha = 0.92f),
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    if (!summaryValidity.isNullOrBlank()) {
+                        Text(
+                            text = "Validity: $summaryValidity",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SheetMutedText,
+                            maxLines = 1
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (!summaryAmount.isNullOrBlank()) {
+                        Text(
+                            text = summaryAmount,
+                            color = SheetEmerald,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1
+                        )
+                    }
+                    if (!summaryRecipient.isNullOrBlank()) {
+                        Text(
+                            text = summaryRecipient,
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.End
+                        )
+                    }
+                }
+            }
+        } else if (!summaryLabel.isNullOrBlank() || !summaryAmount.isNullOrBlank()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -233,11 +353,10 @@ private fun PaymentSummaryCard(
                     if (!summaryLabel.isNullOrBlank()) {
                         Text(
                             text = summaryLabel,
-                            color = Color.White.copy(alpha = 0.90f),
+                            color = Color.White.copy(alpha = 0.92f),
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            maxLines = 2
                         )
                     }
                     if (!summaryAmount.isNullOrBlank()) {
@@ -330,6 +449,8 @@ private fun FingerprintPaymentContent(
     summaryLabel: String?,
     summaryAmount: String?,
     summaryRecipient: String?,
+    summaryBadge: String? = null,
+    summaryValidity: String? = null,
     errorMessage: String?,
     onDismiss: () -> Unit,
     onUsePin: () -> Unit,
@@ -352,7 +473,9 @@ private fun FingerprintPaymentContent(
             subtitle = subtitle,
             summaryLabel = summaryLabel,
             summaryAmount = summaryAmount,
-            summaryRecipient = summaryRecipient
+            summaryRecipient = summaryRecipient,
+            summaryBadge = summaryBadge,
+            summaryValidity = summaryValidity
         )
         Spacer(Modifier.height(30.dp))
         Box(
@@ -444,6 +567,8 @@ private fun PinPaymentContent(
     summaryLabel: String?,
     summaryAmount: String?,
     summaryRecipient: String?,
+    summaryBadge: String? = null,
+    summaryValidity: String? = null,
     pin: String,
     errorMessage: String?,
     canUseBiometrics: Boolean,
@@ -477,7 +602,9 @@ private fun PinPaymentContent(
                 subtitle = subtitle,
                 summaryLabel = summaryLabel,
                 summaryAmount = summaryAmount,
-                summaryRecipient = summaryRecipient
+                summaryRecipient = summaryRecipient,
+                summaryBadge = summaryBadge,
+                summaryValidity = summaryValidity
             )
             Spacer(Modifier.height(22.dp))
             Text(

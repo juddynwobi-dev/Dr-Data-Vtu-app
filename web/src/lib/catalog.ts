@@ -267,10 +267,21 @@ export function dataPackageTabsFor(network: string, plans: DataPlan[]): string[]
 export function filterDataPlansByTab(network: string, tab: string, plans: DataPlan[]): DataPlan[] {
   const t = tab.trim().toLowerCase();
   const is9mobile = network.toLowerCase() === '9mobile';
+  if (t === 'corporate') {
+    const corporatePlans = plans.filter((plan) => {
+      const cat = plan.category.trim().toLowerCase();
+      return cat === 'corporate' || cat === 'cg' || cat.includes('corporate');
+    });
+    if (corporatePlans.length > 0) return corporatePlans;
+    // Fall back to the network's live SME Data plans (same plans, prices, service_id, and plan code).
+    return plans.filter((plan) => {
+      const cat = plan.category.trim().toLowerCase();
+      return cat === 'sme data' || cat === 'sme' || cat.includes('sme');
+    });
+  }
   return plans.filter((plan) => {
     const cat = plan.category.trim().toLowerCase();
     if (t === 'sme data' || t === 'sme') return cat === 'sme data' || cat === 'sme' || cat.includes('sme');
-    if (t === 'corporate') return cat === 'corporate' || cat === 'cg' || cat.includes('corporate');
     if (t === 'gifting') return cat === 'gifting' || cat === 'direct' || cat.includes('gift');
     if (t === 'monthly') return cat === 'monthly' || isMonthlyValidity(plan.validity);
     if (t === 'daily/weekly') {

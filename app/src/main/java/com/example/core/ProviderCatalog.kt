@@ -249,11 +249,22 @@ object ProviderCatalog {
     fun filterDataPlansByTab(network: String, tab: String, plans: List<DataPlan>): List<DataPlan> {
         val t = tab.trim().lowercase()
         val is9mobile = network.equals("9mobile", ignoreCase = true)
+        if (t == "corporate") {
+            val corporatePlans = plans.filter { plan ->
+                val cat = plan.category.trim().lowercase()
+                cat == "corporate" || cat == "cg" || cat.contains("corporate")
+            }
+            if (corporatePlans.isNotEmpty()) return corporatePlans
+            // Fall back to the network's live SME Data plans (same plans, prices, service_id, and plan code).
+            return plans.filter { plan ->
+                val cat = plan.category.trim().lowercase()
+                cat == "sme data" || cat == "sme" || cat.contains("sme")
+            }
+        }
         return plans.filter { plan ->
             val cat = plan.category.trim().lowercase()
             when (t) {
                 "sme data", "sme" -> cat == "sme data" || cat == "sme" || cat.contains("sme")
-                "corporate" -> cat == "corporate" || cat == "cg" || cat.contains("corporate")
                 "gifting" -> cat == "gifting" || cat == "direct" || cat.contains("gift")
                 "monthly" -> cat == "monthly" || isMonthlyValidity(plan.validity)
                 "daily/weekly" -> cat == "daily/weekly" || cat == "daily" || cat == "weekly" || isDailyOrWeeklyValidity(plan.validity)
