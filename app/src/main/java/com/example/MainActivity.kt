@@ -153,7 +153,7 @@ private fun DrDataRoot(viewModel: DrDataViewModel) {
 
     Box(modifier = Modifier.fillMaxSize()) {
         when (state.stage) {
-            AppStage.SPLASH -> SplashScreen()
+            AppStage.SPLASH -> SplashScreen(onSplashShown = viewModel::onSplashFirstFrame)
             AppStage.AUTH -> AuthScreen(
                 state = state,
                 onModeChange = viewModel::setAuthMode,

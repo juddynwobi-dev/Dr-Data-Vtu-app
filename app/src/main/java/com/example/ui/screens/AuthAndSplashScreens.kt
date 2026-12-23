@@ -52,6 +52,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,14 +86,18 @@ import com.example.ui.theme.AccentGold
 import com.example.ui.theme.JetBrainsMonoFontFamily
 
 @Composable
-fun SplashScreen() {
+fun SplashScreen(onSplashShown: () -> Unit = {}) {
     var popped by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = if (popped) 1f else 0.72f,
         animationSpec = spring(dampingRatio = 0.62f, stiffness = 220f),
         label = "logo_scale"
     )
-    LaunchedEffect(Unit) { popped = true }
+    LaunchedEffect(Unit) {
+        popped = true
+        withFrameNanos { }
+        onSplashShown()
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Image(

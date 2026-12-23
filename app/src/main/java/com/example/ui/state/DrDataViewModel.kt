@@ -31,6 +31,7 @@ import com.example.data.remote.AuthSessionPayload
 import com.example.data.remote.AuthUserPayload
 import com.example.data.remote.SupabaseService
 import com.example.data.remote.TokenStore
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -40,6 +41,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.ByteArrayOutputStream
@@ -66,10 +68,14 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
     private var sessionExpiryJob: Job? = null
     @Volatile
     private var activeSessionSignedInAtMs: Long = 0L
+    private val splashFirstFrame = CompletableDeferred<Unit>()
+
+    fun onSplashFirstFrame() {
+        splashFirstFrame.complete(Unit)
+    }
 
     init {
         viewModelScope.launch {
-            val startMs = System.currentTimeMillis()
             val hasSessionHint = withContext(Dispatchers.IO) {
                 secureStorage.hasSavedSessionHint()
             }
@@ -103,9 +109,9 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     }
                 }
-                val elapsedMs = System.currentTimeMillis() - startMs
-                val remainingMs = (850L - elapsedMs).coerceAtLeast(0L)
-                if (remainingMs > 0L) delay(remainingMs)
+                // Wait until SplashScreen actually renders its first frame, then keep it visible for 1.8s.
+                withTimeoutOrNull(2500L) { splashFirstFrame.await() }
+                delay(1800L)
                 if (_uiState.value.stage == AppStage.SPLASH) {
                     _uiState.update { it.copy(stage = AppStage.AUTH) }
                 }
@@ -147,10 +153,9 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
 
-            // Keep splash brief without stacking unnecessary delay after slow cold-start I/O.
-            val elapsedMs = System.currentTimeMillis() - startMs
-            val remainingMs = (850L - elapsedMs).coerceAtLeast(0L)
-            if (remainingMs > 0L) delay(remainingMs)
+            // Wait until SplashScreen actually renders its first frame, then keep it visible briefly.
+            withTimeoutOrNull(2500L) { splashFirstFrame.await() }
+            delay(1800L)
 
             val savedUid = boot.savedUid
             val savedAccess = boot.savedAccess
