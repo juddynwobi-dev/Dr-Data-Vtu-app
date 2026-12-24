@@ -710,7 +710,10 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             it.copy(
                 isLoading = true,
                 profile = profile,
-                developerApiKey = "",
+                apiKeyInfo = null,
+                isLoadingApiKeyInfo = false,
+                isGeneratingApiKey = false,
+                apiKeyError = null,
                 webhookUrl = secureStorage.getWebhookUrl(uid),
                 permBankName = null,
                 permAccountNumber = null,
@@ -2409,17 +2412,60 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun generateApiKey() {
-        val profile = _uiState.value.profile ?: return
-        if (!requireOnline()) return
+    suspend fun fetchApiKeyInfoSuspend(): Result<SupabaseService.ApiKeyInfo?> {
+        if (!isOnlineNow()) {
+            val msg = NetworkUtils.OFFLINE_MESSAGE
+            _uiState.update { it.copy(isLoadingApiKeyInfo = false, apiKeyError = msg) }
+            return Result.failure(IllegalStateException(msg))
+        }
+        _uiState.update { it.copy(isLoadingApiKeyInfo = true, apiKeyError = null) }
+        val result = SupabaseService.getMyApiKeyInfo()
+        result.onSuccess { info ->
+            _uiState.update {
+                it.copy(
+                    isLoadingApiKeyInfo = false,
+                    apiKeyInfo = info,
+                    apiKeyError = null
+                )
+            }
+        }.onFailure { err ->
+            val msg = friendlyFailure(err, "Could not load API key status.")
+            _uiState.update { it.copy(isLoadingApiKeyInfo = false, apiKeyError = msg) }
+        }
+        return result
+    }
+
+    suspend fun revealApiKeySuspend(): Result<SupabaseService.RevealApiKeyResult> {
+        if (!isOnlineNow()) {
+            val msg = NetworkUtils.OFFLINE_MESSAGE
+            _uiState.update { it.copy(apiKeyError = msg) }
+            return Result.failure(IllegalStateException(msg))
+        }
+        val result = SupabaseService.revealApiKey()
+        result.onFailure { err ->
+            val msg = friendlyFailure(err, "Could not load API key.")
+            _uiState.update { it.copy(apiKeyError = msg) }
+        }
+        return result
+    }
+
+    private fun isOnlineNow(): Boolean = NetworkUtils.isOnline(getApplication())
+
+    fun generateApiKey(onCompleted: () -> Unit) {
+        if (_uiState.value.profile == null) return
+        if (!requireOnline { msg ->
+                _uiState.update { it.copy(isGeneratingApiKey = false, apiKeyError = msg, errorMessage = msg) }
+            }) return
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            _uiState.update { it.copy(isGeneratingApiKey = true, apiKeyError = null, errorMessage = null) }
             val result = SupabaseService.invokeGenerateApiKey()
             if (result.isFailure) {
+                val msg = friendlyFailure(result.exceptionOrNull(), "Could not generate API key.")
                 _uiState.update {
                     it.copy(
-                        isLoading = false,
-                        errorMessage = friendlyFailure(result.exceptionOrNull(), "Could not generate API key.")
+                        isGeneratingApiKey = false,
+                        apiKeyError = msg,
+                        errorMessage = msg
                     )
                 }
                 return@launch
@@ -2427,22 +2473,23 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             val raw = result.getOrNull().orEmpty()
             val newKey = SupabaseService.parseApiKeyResponse(raw)
             if (newKey.isNullOrBlank()) {
+                val msg = "Server did not return an API key. Please try again."
                 _uiState.update {
                     it.copy(
-                        isLoading = false,
-                        errorMessage = "Server did not return an API key. Please try again."
+                        isGeneratingApiKey = false,
+                        apiKeyError = msg,
+                        errorMessage = msg
                     )
                 }
                 return@launch
             }
-            _uiState.update {
-                it.copy(
-                    isLoading = false,
-                    developerApiKey = newKey,
-                    statusBanner = "Developer API key generated. Copy it now—it is not stored in the app."
-                )
-            }
+            _uiState.update { it.copy(isGeneratingApiKey = false, apiKeyError = null) }
+            onCompleted()
         }
+    }
+
+    fun showInfoMessage(message: String) {
+        _uiState.update { it.copy(infoMessage = message) }
     }
 
     fun saveWebhookUrl(url: String) {

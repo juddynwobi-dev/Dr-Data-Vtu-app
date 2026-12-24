@@ -541,6 +541,125 @@ export function parseVirtualAccountResponse(
   return { bankName, accountNumber, accountName, expiresAt, errorMessage };
 }
 
+export interface ApiKeyInfo {
+  keyPrefix: string;
+  last4: string;
+  isActive: boolean;
+  lastUsedAt: string | null;
+  lastRotatedAt: string | null;
+}
+
+export type RevealApiKeyResult =
+  | { status: 'success'; apiKey: string }
+  | { status: 'unavailable'; message: string }
+  | { status: 'none' };
+
+export async function getMyApiKeyInfo(): Promise<{
+  ok: boolean;
+  info: ApiKeyInfo | null;
+  error: string | null;
+}> {
+  const res = await gw<unknown>('/rest/v1/rpc/get_my_api_key_info', {
+    method: 'POST',
+    body: {},
+  });
+  if (!res.ok) {
+    return {
+      ok: false,
+      info: null,
+      error: res.error ?? 'Could not load API key status.',
+    };
+  }
+  const row = Array.isArray(res.data)
+    ? (res.data[0] as Record<string, unknown> | undefined)
+    : res.data && typeof res.data === 'object'
+      ? (res.data as Record<string, unknown>)
+      : undefined;
+  if (!row) return { ok: true, info: null, error: null };
+  const keyPrefix = typeof row.key_prefix === 'string' ? row.key_prefix.trim() : '';
+  const last4 = typeof row.last4 === 'string' ? row.last4.trim() : '';
+  if (!keyPrefix && !last4) return { ok: true, info: null, error: null };
+  const isActive = typeof row.is_active === 'boolean' ? row.is_active : true;
+  const pickDate = (...keys: string[]): string | null => {
+    for (const k of keys) {
+      const v = row[k];
+      if (typeof v === 'string' && v.trim() && v.trim().toLowerCase() !== 'null') {
+        return v.trim();
+      }
+    }
+    return null;
+  };
+  return {
+    ok: true,
+    info: {
+      keyPrefix,
+      last4,
+      isActive,
+      lastUsedAt: pickDate('last_used_at', 'last_used'),
+      lastRotatedAt: pickDate('last_rotated_at', 'rotated_at', 'updated_at', 'created_at'),
+    },
+    error: null,
+  };
+}
+
+export async function revealApiKey(): Promise<{
+  ok: boolean;
+  result: RevealApiKeyResult | null;
+  error: string | null;
+}> {
+  const res = await gw<unknown>(EDGE_FUNCTIONS.generateApiKey, {
+    method: 'POST',
+    body: { action: 'reveal' },
+  });
+  if (!res.ok) {
+    return {
+      ok: false,
+      result: null,
+      error: res.error ?? 'Could not load API key.',
+    };
+  }
+  const obj =
+    res.data && typeof res.data === 'object' && !Array.isArray(res.data)
+      ? (res.data as Record<string, unknown>)
+      : null;
+  const status = typeof obj?.status === 'string' ? obj.status.trim().toLowerCase() : '';
+  if (status === 'success') {
+    const key =
+      (typeof obj?.api_key === 'string' && obj.api_key.trim()) ||
+      parseApiKeyResponse(res.data, res.rawText);
+    if (!key) {
+      return {
+        ok: false,
+        result: null,
+        error: 'Server did not return an API key. Please try again.',
+      };
+    }
+    return { ok: true, result: { status: 'success', apiKey: key }, error: null };
+  }
+  if (status === 'unavailable') {
+    const message =
+      typeof obj?.message === 'string' && obj.message.trim()
+        ? obj.message.trim()
+        : 'Tap Regenerate Key once to enable viewing your full key.';
+    return { ok: true, result: { status: 'unavailable', message }, error: null };
+  }
+  if (status === 'none') {
+    return { ok: true, result: { status: 'none' }, error: null };
+  }
+  const fallbackKey = parseApiKeyResponse(res.data, res.rawText);
+  if (fallbackKey) {
+    return { ok: true, result: { status: 'success', apiKey: fallbackKey }, error: null };
+  }
+  return {
+    ok: true,
+    result: {
+      status: 'unavailable',
+      message: 'Tap Regenerate Key once to enable viewing your full key.',
+    },
+    error: null,
+  };
+}
+
 export function parseApiKeyResponse(rawData: unknown, rawText = ''): string | null {
   if (rawData && typeof rawData === 'object' && !Array.isArray(rawData)) {
     const root = rawData as Record<string, unknown>;
@@ -560,7 +679,7 @@ export function parseApiKeyResponse(rawData: unknown, rawText = ''): string | nu
       }
     }
   }
-  const match = rawText.match(/(drd|sk|pk)_[a-zA-Z0-9_-]{8,}/);
+  const match = rawText.match(/(DrData|drd|sk|pk)_[a-zA-Z0-9_-]{8,}/);
   return match ? match[0] : null;
 }
 

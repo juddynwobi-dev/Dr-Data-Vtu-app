@@ -359,7 +359,10 @@ private fun DrDataRoot(viewModel: DrDataViewModel) {
                             composable<RouteDevForum> {
                                 DevForumScreen(
                                     state = state,
+                                    onFetchApiKeyInfo = viewModel::fetchApiKeyInfoSuspend,
+                                    onRevealApiKey = viewModel::revealApiKeySuspend,
                                     onGenerateApiKey = viewModel::generateApiKey,
+                                    onShowMessage = viewModel::showInfoMessage,
                                     onSaveWebhook = viewModel::saveWebhookUrl,
                                     onSelectCategory = viewModel::selectForumCategory,
                                     onToggleLike = viewModel::toggleForumLike,

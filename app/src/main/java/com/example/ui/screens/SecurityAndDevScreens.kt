@@ -65,13 +65,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -92,6 +95,7 @@ import com.example.core.PhoneUtils
 import com.example.core.ProviderCatalog
 import com.example.core.SupportInfo
 import com.example.data.remote.EdgeFunctions
+import com.example.data.remote.SupabaseService
 import com.example.ui.components.ChangePinDialog
 import com.example.ui.components.CustomerSupportCard
 import com.example.ui.components.NetworkCircleLogo
@@ -921,7 +925,10 @@ private fun ActionTile(
 @Composable
 fun DevForumScreen(
     state: DrDataUiState,
-    onGenerateApiKey: () -> Unit,
+    onFetchApiKeyInfo: suspend () -> Result<SupabaseService.ApiKeyInfo?>,
+    onRevealApiKey: suspend () -> Result<SupabaseService.RevealApiKeyResult>,
+    onGenerateApiKey: (onCompleted: () -> Unit) -> Unit,
+    onShowMessage: (String) -> Unit,
     onSaveWebhook: (String) -> Unit,
     onSelectCategory: (String) -> Unit,
     onToggleLike: (String) -> Unit,
@@ -929,13 +936,75 @@ fun DevForumScreen(
     onAddReply: (topicId: String, text: String) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var webhookInput by remember(state.webhookUrl) { mutableStateOf(state.webhookUrl) }
     var confirmRegen by remember { mutableStateOf(false) }
+    // Keep the full API key strictly in screen-scoped memory and wipe on leave.
+    var revealedFullKey by remember { mutableStateOf<String?>(null) }
+    var revealUnavailableMsg by remember { mutableStateOf<String?>(null) }
+    var revealStatusNone by remember { mutableStateOf(false) }
+    var isRevealingKey by remember { mutableStateOf(false) }
+    var localKeyError by remember { mutableStateOf<String?>(null) }
     var showNewTopic by remember { mutableStateOf(false) }
     val categories = listOf("All", "Announcements", "Integrations", "Troubleshooting", "General")
     val filteredTopics = remember(state.forumTopics, state.activeForumCategory) {
         if (state.activeForumCategory == "All") state.forumTopics
         else state.forumTopics.filter { it.category == state.activeForumCategory }
+    }
+
+    suspend fun loadApiKeyCard() {
+        isRevealingKey = true
+        localKeyError = null
+        revealUnavailableMsg = null
+        revealStatusNone = false
+        val infoRes = onFetchApiKeyInfo()
+        if (infoRes.isFailure) {
+            revealedFullKey = null
+            isRevealingKey = false
+            localKeyError = infoRes.exceptionOrNull()?.message ?: "Could not load API key status."
+            return
+        }
+        val info = infoRes.getOrNull()
+        if (info == null) {
+            revealedFullKey = null
+            revealStatusNone = true
+            isRevealingKey = false
+            return
+        }
+        val revealRes = onRevealApiKey()
+        isRevealingKey = false
+        revealRes.onSuccess { res ->
+            when (res) {
+                is SupabaseService.RevealApiKeyResult.Success -> {
+                    revealedFullKey = res.apiKey
+                    revealUnavailableMsg = null
+                    revealStatusNone = false
+                }
+                is SupabaseService.RevealApiKeyResult.Unavailable -> {
+                    revealedFullKey = null
+                    revealUnavailableMsg = "Tap Regenerate Key once to enable viewing your full key."
+                    revealStatusNone = false
+                }
+                SupabaseService.RevealApiKeyResult.None -> {
+                    revealedFullKey = null
+                    revealUnavailableMsg = null
+                    revealStatusNone = true
+                }
+            }
+        }.onFailure { err ->
+            revealedFullKey = null
+            localKeyError = err.message ?: "Could not load API key."
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        loadApiKeyCard()
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            revealedFullKey = null
+        }
     }
 
     LazyColumn(
@@ -972,52 +1041,163 @@ fun DevForumScreen(
 
         // API Key Card
         item {
-            val masked = if (state.developerApiKey.isBlank()) {
-                "No API key generated yet"
-            } else {
-                state.developerApiKey.take(10) + "••••••••••••" + state.developerApiKey.takeLast(4)
+            val info = state.apiKeyInfo
+            val hasKey = info != null && !revealStatusNone
+            val fullKey = revealedFullKey
+            val displayValue = when {
+                !hasKey -> "No API key generated yet"
+                !fullKey.isNullOrBlank() -> fullKey
+                else -> info!!.keyPrefix.take(8) + "••••••••••••" + info.last4
             }
+            val combinedError = localKeyError ?: state.apiKeyError
+            val isCardBusy = state.isLoadingApiKeyInfo || isRevealingKey
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(18.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Developer API Key", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                masked,
-                                fontFamily = FontFamily.Monospace,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.weight(1f)
+                        Text("Developer API Key", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        if (isCardBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
                             )
-                            if (state.developerApiKey.isNotBlank()) {
-                                IconButton(
-                                    onClick = { copyText(context, "API Key", state.developerApiKey) },
-                                    modifier = Modifier.testTag("copy_api_key_btn")
+                        }
+                    }
+
+                    if (!combinedError.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    combinedError,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                )
+                                TextButton(
+                                    onClick = { scope.launch { loadApiKeyCard() } },
+                                    enabled = !isCardBusy,
+                                    modifier = Modifier.testTag("retry_api_key_info_btn")
                                 ) {
-                                    Icon(Icons.Filled.ContentCopy, contentDescription = "Copy API key", modifier = Modifier.size(18.dp))
+                                    Text("Retry")
                                 }
                             }
                         }
                     }
+
+                    if (isCardBusy && info == null && fullKey == null) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Text(
+                                    "Loading API key...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    displayValue,
+                                    fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f).testTag("developer_api_key_value")
+                                )
+                                if (hasKey && !fullKey.isNullOrBlank()) {
+                                    IconButton(
+                                        onClick = {
+                                            copyText(context, "API Key", fullKey)
+                                            onShowMessage("Copied")
+                                        },
+                                        modifier = Modifier.testTag("copy_api_key_btn")
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.ContentCopy,
+                                            contentDescription = "Copy API key",
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (hasKey && info != null && !info.isActive) {
+                            Text(
+                                "Key disabled",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.testTag("api_key_disabled_label")
+                            )
+                        }
+                        if (hasKey && fullKey.isNullOrBlank() && !revealUnavailableMsg.isNullOrBlank()) {
+                            Text(
+                                revealUnavailableMsg.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (hasKey && info != null && (!info.lastUsedAt.isNullOrBlank() || !info.lastRotatedAt.isNullOrBlank())) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                info.lastUsedAt?.takeIf { it.isNotBlank() }?.let {
+                                    Text(
+                                        "Last used: $it",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                info.lastRotatedAt?.takeIf { it.isNotBlank() }?.let {
+                                    Text(
+                                        "Last rotated: $it",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = {
-                                if (state.developerApiKey.isBlank()) onGenerateApiKey() else confirmRegen = true
+                                if (!hasKey) {
+                                    onGenerateApiKey { scope.launch { loadApiKeyCard() } }
+                                } else {
+                                    confirmRegen = true
+                                }
                             },
-                            enabled = !state.isLoading,
+                            enabled = !state.isGeneratingApiKey && !isCardBusy,
                             modifier = Modifier.testTag("generate_api_key_btn")
                         ) {
-                            if (state.isLoading) {
-                                androidx.compose.material3.CircularProgressIndicator(
+                            if (state.isGeneratingApiKey) {
+                                CircularProgressIndicator(
                                     modifier = Modifier.size(16.dp),
                                     strokeWidth = 2.dp,
                                     color = MaterialTheme.colorScheme.onPrimary
@@ -1027,7 +1207,7 @@ fun DevForumScreen(
                             } else {
                                 Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(if (state.developerApiKey.isBlank()) "Generate Key" else "Regenerate Key")
+                                Text(if (!hasKey) "Generate Key" else "Regenerate Key")
                             }
                         }
                     }
@@ -1195,10 +1375,17 @@ fun DevForumScreen(
         AlertDialog(
             onDismissRequest = { confirmRegen = false },
             title = { Text("Regenerate API Key?") },
-            text = { Text("Your existing API key will stop working immediately. Continue?") },
+            text = { Text("This will immediately stop your old key working.") },
             dismissButton = { TextButton(onClick = { confirmRegen = false }) { Text("Cancel") } },
             confirmButton = {
-                Button(onClick = { confirmRegen = false; onGenerateApiKey() }) { Text("Regenerate") }
+                Button(
+                    onClick = {
+                        confirmRegen = false
+                        onGenerateApiKey { scope.launch { loadApiKeyCard() } }
+                    }
+                ) {
+                    Text("Regenerate Key")
+                }
             }
         )
     }

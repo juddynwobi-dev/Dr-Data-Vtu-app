@@ -1409,6 +1409,91 @@ object SupabaseService {
         )
     }
 
+    data class ApiKeyInfo(
+        val keyPrefix: String,
+        val last4: String,
+        val isActive: Boolean,
+        val lastUsedAt: String? = null,
+        val lastRotatedAt: String? = null
+    )
+
+    sealed class RevealApiKeyResult {
+        data class Success(val apiKey: String) : RevealApiKeyResult()
+        data class Unavailable(val message: String) : RevealApiKeyResult()
+        data object None : RevealApiKeyResult()
+    }
+
+    suspend fun getMyApiKeyInfo(): Result<ApiKeyInfo?> = runCatching {
+        val resp = gw(
+            path = "/rest/v1/rpc/get_my_api_key_info",
+            method = "POST",
+            body = buildJsonObject {}
+        )
+        if (!resp.isSuccessful) {
+            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Could not load API key status."))
+        }
+        val trimmed = resp.body.trim()
+        if (trimmed.isBlank() || trimmed.equals("null", ignoreCase = true) || trimmed == "[]") {
+            return@runCatching null
+        }
+        val obj = parseJsonObject(trimmed) ?: return@runCatching null
+        val prefix = obj["key_prefix"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val last4 = obj["last4"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (prefix.isBlank() && last4.isBlank()) return@runCatching null
+        val isActive = obj["is_active"]?.jsonPrimitive?.booleanOrNull ?: true
+        val lastUsed = listOf("last_used_at", "last_used")
+            .firstNotNullOfOrNull { k -> obj[k]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", true) } }
+        val lastRotated = listOf("last_rotated_at", "rotated_at", "updated_at", "created_at")
+            .firstNotNullOfOrNull { k -> obj[k]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", true) } }
+        ApiKeyInfo(
+            keyPrefix = prefix,
+            last4 = last4,
+            isActive = isActive,
+            lastUsedAt = lastUsed,
+            lastRotatedAt = lastRotated
+        )
+    }
+
+    suspend fun revealApiKey(): Result<RevealApiKeyResult> = runCatching {
+        val resp = gw(
+            path = EdgeFunctions.GENERATE_API_KEY,
+            method = "POST",
+            body = buildJsonObject {
+                put("action", "reveal")
+            }
+        )
+        if (!resp.isSuccessful) {
+            throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Could not load API key."))
+        }
+        val obj = parseJsonObject(resp.body)
+        val status = obj?.get("status")?.jsonPrimitive?.contentOrNull?.trim()?.lowercase().orEmpty()
+        when (status) {
+            "success" -> {
+                val key = obj?.get("api_key")?.jsonPrimitive?.contentOrNull?.trim()
+                    ?: parseApiKeyResponse(resp.body)
+                if (key.isNullOrBlank()) {
+                    throw GatewayException(resp.code, "Server did not return an API key. Please try again.")
+                }
+                RevealApiKeyResult.Success(key)
+            }
+            "unavailable" -> {
+                val msg = obj?.get("message")?.jsonPrimitive?.contentOrNull?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "Tap Regenerate Key once to enable viewing your full key."
+                RevealApiKeyResult.Unavailable(msg)
+            }
+            "none" -> RevealApiKeyResult.None
+            else -> {
+                val fallbackKey = parseApiKeyResponse(resp.body)
+                if (!fallbackKey.isNullOrBlank()) {
+                    RevealApiKeyResult.Success(fallbackKey)
+                } else {
+                    RevealApiKeyResult.Unavailable("Tap Regenerate Key once to enable viewing your full key.")
+                }
+            }
+        }
+    }
+
     suspend fun invokeGenerateApiKey(): Result<String> = runCatching {
         val resp = gw(
             path = EdgeFunctions.GENERATE_API_KEY,
@@ -1441,7 +1526,7 @@ object SupabaseService {
                 }
             }
         }
-        val prefixed = Regex("(drd|sk|pk)_[a-zA-Z0-9_\\-]{8,}").find(trimmed)?.value
+        val prefixed = Regex("(DrData|drd|sk|pk)_[a-zA-Z0-9_\\-]{8,}").find(trimmed)?.value
         if (!prefixed.isNullOrBlank()) return prefixed
         return null
     }

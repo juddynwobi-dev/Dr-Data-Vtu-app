@@ -67,5 +67,5 @@ export const SUPPORT_INFO = {
   phoneIntl: '+2347025070367',
   whatsappUrl:
     'https://wa.me/2347025070367?text=Hello%20Dr%20Data%20Support%2C%20I%20need%20assistance.',
-  footer: 'Dr Data • Version 12.0.0',
+  footer: 'Dr Data • Version 13.0.0',
 };

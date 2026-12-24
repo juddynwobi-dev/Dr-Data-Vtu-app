@@ -44,16 +44,19 @@ import {
   SUPPORT_INFO,
 } from './lib/phone';
 import {
+  type ApiKeyInfo,
   checkEmailRegistered,
   clearSessionTokens,
   detectVtuPurchaseFailure,
   EDGE_FUNCTIONS,
   EMAIL_ALREADY_REGISTERED_MSG,
   EMAIL_NOT_REGISTERED_MSG,
+  getMyApiKeyInfo,
   gw,
   hashTransactionPin,
   isAlreadyRegisteredError,
   isNotRegisteredError,
+  revealApiKey,
   OFFLINE_MESSAGE,
   parseApiKeyResponse,
   parseTransactionHistory,
@@ -194,7 +197,10 @@ export function App() {
   const [dynamicError, setDynamicError] = useState<string | null>(null);
   const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
   const [avatarError, setAvatarError] = useState<string | null>(null);
-  const [apiKey, setApiKey] = useState('');
+  const [apiKeyInfo, setApiKeyInfo] = useState<ApiKeyInfo | null>(null);
+  const [isLoadingApiKeyInfo, setIsLoadingApiKeyInfo] = useState(false);
+  const [isGeneratingApiKey, setIsGeneratingApiKey] = useState(false);
+  const [apiKeyError, setApiKeyError] = useState<string | null>(null);
   const [webhookUrl, setWebhookUrl] = useState('');
   const [dailyCalls, setDailyCalls] = useState(0);
   const [topics, setTopics] = useState<ForumTopic[]>(DEFAULT_FORUM_TOPICS);
@@ -2003,23 +2009,54 @@ export function App() {
           )}
           {page === 'forum' && user && (
             <DevForumView
-              apiKey={apiKey}
+              apiKeyInfo={apiKeyInfo}
+              isLoadingApiKeyInfo={isLoadingApiKeyInfo}
+              isGeneratingApiKey={isGeneratingApiKey}
+              apiKeyError={apiKeyError}
+              onFetchApiKeyInfo={async () => {
+                setIsLoadingApiKeyInfo(true);
+                setApiKeyError(null);
+                const res = await getMyApiKeyInfo();
+                setIsLoadingApiKeyInfo(false);
+                if (!res.ok) {
+                  setApiKeyError(res.error ?? 'Could not load API key status.');
+                  return res;
+                }
+                setApiKeyInfo(res.info);
+                return res;
+              }}
+              onRevealApiKey={async () => {
+                const res = await revealApiKey();
+                if (!res.ok) {
+                  setApiKeyError(res.error ?? 'Could not load API key.');
+                }
+                return res;
+              }}
               webhookUrl={webhookUrl}
               dailyCalls={dailyCalls}
               topics={topics}
               onGenerateKey={async () => {
+                setIsGeneratingApiKey(true);
+                setApiKeyError(null);
                 const res = await gw(EDGE_FUNCTIONS.generateApiKey, {
                   method: 'POST',
                   body: {},
                 });
-                if (!res.ok) return showToast(res.error ?? 'Could not generate API key.');
-                const key = parseApiKeyResponse(res.data, res.rawText);
-                if (key) {
-                  setApiKey(key);
-                  showToast('Developer API key generated');
-                } else {
-                  showToast('Server did not return an API key. Please try again.');
+                setIsGeneratingApiKey(false);
+                if (!res.ok) {
+                  const msg = res.error ?? 'Could not generate API key.';
+                  setApiKeyError(msg);
+                  showToast(msg);
+                  return false;
                 }
+                const key = parseApiKeyResponse(res.data, res.rawText);
+                if (!key) {
+                  const msg = 'Server did not return an API key. Please try again.';
+                  setApiKeyError(msg);
+                  showToast(msg);
+                  return false;
+                }
+                return true;
               }}
               onSaveWebhook={(u) => {
                 setWebhookUrl(u);

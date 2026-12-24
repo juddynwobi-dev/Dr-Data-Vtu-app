@@ -1288,18 +1288,52 @@ export const HistoryView: React.FC<{
 };
 
 export const DevForumView: React.FC<{
-  apiKey: string;
+  apiKeyInfo: {
+    keyPrefix: string;
+    last4: string;
+    isActive: boolean;
+    lastUsedAt: string | null;
+    lastRotatedAt: string | null;
+  } | null;
+  isLoadingApiKeyInfo: boolean;
+  isGeneratingApiKey: boolean;
+  apiKeyError: string | null;
+  onFetchApiKeyInfo: () => Promise<{
+    ok: boolean;
+    info: {
+      keyPrefix: string;
+      last4: string;
+      isActive: boolean;
+      lastUsedAt: string | null;
+      lastRotatedAt: string | null;
+    } | null;
+    error: string | null;
+  }>;
+  onRevealApiKey: () => Promise<{
+    ok: boolean;
+    result:
+      | { status: 'success'; apiKey: string }
+      | { status: 'unavailable'; message: string }
+      | { status: 'none' }
+      | null;
+    error: string | null;
+  }>;
   webhookUrl: string;
   dailyCalls: number;
   topics: ForumTopic[];
-  onGenerateKey: () => void;
+  onGenerateKey: () => Promise<boolean>;
   onSaveWebhook: (url: string) => void;
   onToggleLike: (id: string) => void;
   onCreateTopic: (title: string, category: string, body: string) => void;
   onAddReply: (topicId: string, body: string) => void;
   onToast: (msg: string) => void;
 }> = ({
-  apiKey,
+  apiKeyInfo,
+  isLoadingApiKeyInfo,
+  isGeneratingApiKey,
+  apiKeyError,
+  onFetchApiKeyInfo,
+  onRevealApiKey,
   webhookUrl,
   dailyCalls,
   topics,
@@ -1315,9 +1349,78 @@ export const DevForumView: React.FC<{
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const [confirmRegen, setConfirmRegen] = useState(false);
+  // Keep the full API key strictly in component memory while the card is mounted.
+  const [revealedFullKey, setRevealedFullKey] = useState<string | null>(null);
+  const [revealUnavailableMsg, setRevealUnavailableMsg] = useState<string | null>(null);
+  const [revealStatusNone, setRevealStatusNone] = useState(false);
+  const [isRevealingKey, setIsRevealingKey] = useState(false);
+  const [localKeyError, setLocalKeyError] = useState<string | null>(null);
+
+  const loadApiKeyCard = async () => {
+    setIsRevealingKey(true);
+    setLocalKeyError(null);
+    setRevealUnavailableMsg(null);
+    setRevealStatusNone(false);
+    const infoRes = await onFetchApiKeyInfo();
+    if (!infoRes.ok) {
+      setRevealedFullKey(null);
+      setIsRevealingKey(false);
+      setLocalKeyError(infoRes.error ?? 'Could not load API key status.');
+      return;
+    }
+    if (!infoRes.info) {
+      setRevealedFullKey(null);
+      setRevealStatusNone(true);
+      setIsRevealingKey(false);
+      return;
+    }
+    const revealRes = await onRevealApiKey();
+    setIsRevealingKey(false);
+    if (!revealRes.ok || !revealRes.result) {
+      setRevealedFullKey(null);
+      setLocalKeyError(revealRes.error ?? 'Could not load API key.');
+      return;
+    }
+    if (revealRes.result.status === 'success') {
+      setRevealedFullKey(revealRes.result.apiKey);
+      setRevealUnavailableMsg(null);
+      setRevealStatusNone(false);
+    } else if (revealRes.result.status === 'unavailable') {
+      setRevealedFullKey(null);
+      setRevealUnavailableMsg('Tap Regenerate Key once to enable viewing your full key.');
+      setRevealStatusNone(false);
+    } else {
+      setRevealedFullKey(null);
+      setRevealUnavailableMsg(null);
+      setRevealStatusNone(true);
+    }
+  };
+
+  React.useEffect(() => {
+    void loadApiKeyCard();
+    return () => {
+      setRevealedFullKey(null);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const visible = cat === 'All' ? topics : topics.filter((t) => t.category === cat);
-  const masked = apiKey ? `${apiKey.slice(0, 10)}••••••••••••${apiKey.slice(-4)}` : 'Not generated yet';
+  const hasKey = Boolean(apiKeyInfo && !revealStatusNone);
+  const displayKeyValue = !hasKey
+    ? 'No API key generated yet'
+    : revealedFullKey
+      ? revealedFullKey
+      : `${apiKeyInfo!.keyPrefix.slice(0, 8)}••••••••••••${apiKeyInfo!.last4}`;
+  const isCardBusy = isLoadingApiKeyInfo || isRevealingKey;
+  const combinedError = localKeyError ?? apiKeyError;
+
+  const runGenerate = async () => {
+    const ok = await onGenerateKey();
+    if (ok) {
+      await loadApiKeyCard();
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -1346,31 +1449,100 @@ export const DevForumView: React.FC<{
           <div className="flex items-center gap-2 font-bold">
             <KeyRound className="w-4 h-4 text-brand" /> Developer API Key
           </div>
-          <button
-            onClick={() => {
-              if (!apiKey || window.confirm('Regenerate API key? Previous key will be revoked.')) {
-                onGenerateKey();
-              }
-            }}
-            className="rounded-xl bg-brand text-white px-4 py-2 text-xs font-semibold"
-          >
-            {apiKey ? 'Regenerate Key' : 'Generate Key'}
-          </button>
+          {isCardBusy && <span className="text-xs text-slate-500">Loading...</span>}
         </div>
-        <div className="flex items-center justify-between rounded-xl bg-slate-100 dark:bg-navy-card px-4 py-3 font-mono text-xs">
-          <span className="truncate">{masked}</span>
-          {apiKey && (
+        {combinedError && (
+          <div className="flex items-center justify-between gap-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 px-3.5 py-2.5 text-xs text-red-600 dark:text-red-400">
+            <span>{combinedError}</span>
             <button
-              onClick={() => {
-                navigator.clipboard?.writeText(apiKey);
-                onToast('API key copied');
-              }}
-              className="p-1.5 rounded-lg hover:bg-slate-200 dark:hover:bg-navy-outline"
+              type="button"
+              onClick={() => void loadApiKeyCard()}
+              disabled={isCardBusy}
+              className="font-semibold underline shrink-0"
             >
-              <Copy className="w-4 h-4" />
+              Retry
             </button>
-          )}
-        </div>
+          </div>
+        )}
+        {isCardBusy && !apiKeyInfo && !revealedFullKey ? (
+          <div className="rounded-xl bg-slate-100 dark:bg-navy-card px-4 py-3 text-xs text-slate-500">
+            Loading API key...
+          </div>
+        ) : (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2 rounded-xl bg-slate-100 dark:bg-navy-card px-4 py-3 font-mono text-xs">
+              <span className="break-all">{displayKeyValue}</span>
+              {hasKey && revealedFullKey && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(revealedFullKey);
+                    onToast('Copied');
+                  }}
+                  className="p-1.5 rounded-lg hover:bg-slate-200 dark:hover:bg-navy-outline shrink-0"
+                  aria-label="Copy API key"
+                >
+                  <Copy className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+            {hasKey && apiKeyInfo && !apiKeyInfo.isActive && (
+              <div className="text-xs font-semibold text-red-600 dark:text-red-400">Key disabled</div>
+            )}
+            {hasKey && !revealedFullKey && revealUnavailableMsg && (
+              <div className="text-xs text-slate-500 dark:text-slate-400">{revealUnavailableMsg}</div>
+            )}
+            {hasKey && apiKeyInfo && (apiKeyInfo.lastUsedAt || apiKeyInfo.lastRotatedAt) && (
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 space-y-0.5">
+                {apiKeyInfo.lastUsedAt && <div>Last used: {apiKeyInfo.lastUsedAt}</div>}
+                {apiKeyInfo.lastRotatedAt && <div>Last rotated: {apiKeyInfo.lastRotatedAt}</div>}
+              </div>
+            )}
+          </div>
+        )}
+        <button
+          type="button"
+          disabled={isGeneratingApiKey || isCardBusy}
+          onClick={() => {
+            if (!hasKey) {
+              void runGenerate();
+            } else {
+              setConfirmRegen(true);
+            }
+          }}
+          className="rounded-xl bg-brand text-white px-4 py-2 text-xs font-semibold disabled:opacity-50"
+        >
+          {isGeneratingApiKey ? 'Generating...' : hasKey ? 'Regenerate Key' : 'Generate Key'}
+        </button>
+        {confirmRegen && (
+          <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-6 space-y-4 shadow-2xl">
+              <h3 className="font-bold text-base">Regenerate API Key?</h3>
+              <p className="text-sm text-slate-600 dark:text-slate-300">
+                This will immediately stop your old key working.
+              </p>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmRegen(false)}
+                  className="rounded-xl border border-slate-300 dark:border-navy-outline px-4 py-2 text-xs font-semibold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmRegen(false);
+                    void runGenerate();
+                  }}
+                  className="rounded-xl bg-brand text-white px-4 py-2 text-xs font-semibold"
+                >
+                  Regenerate Key
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
         <form
           onSubmit={(e) => {
             e.preventDefault();
