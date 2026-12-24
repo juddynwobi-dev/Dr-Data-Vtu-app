@@ -218,6 +218,7 @@ private fun DrDataRoot(viewModel: DrDataViewModel) {
                                 HomeDashboardScreen(
                                     state = state,
                                     onToggleBalance = viewModel::toggleBalanceHidden,
+                                    onRefreshWallet = viewModel::refreshWalletBalanceOnly,
                                     onDismissBanner = viewModel::dismissBanner,
                                     onOpenFundSheet = { viewModel.setFundSheetVisible(true) },
                                     onDismissFundSheet = { viewModel.setFundSheetVisible(false) },

@@ -875,6 +875,32 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /**
+     * Fetches the authenticated user's latest wallet_balance, cashback_balance, and
+     * transaction_history directly from public.users without writing them to local storage or Room cache.
+     */
+    suspend fun refreshWalletBalanceOnly(): Boolean {
+        val uid = _uiState.value.profile?.id ?: return false
+        if (!SupabaseService.isLiveConfigured) return true
+        if (!NetworkUtils.isOnline(getApplication())) return false
+        val result = SupabaseService.fetchMyUserRow(uid)
+        val remoteUser = result.getOrNull() ?: return false
+        _uiState.update { current ->
+            val updatedProfile = current.profile?.copy(
+                walletBalance = remoteUser.walletBalance,
+                cashbackBalance = remoteUser.cashbackBalance
+            )
+            current.copy(
+                profile = updatedProfile,
+                transactions = remoteUser.transactionHistory,
+                historyLoaded = true,
+                historyError = null,
+                isLoadingHistory = false
+            )
+        }
+        return true
+    }
+
     fun sendPasswordReset(email: String) {
         val clean = email.trim().lowercase()
         if (!clean.contains("@")) {

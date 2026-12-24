@@ -17,6 +17,7 @@ import {
   Moon,
   Plus,
   Receipt,
+  RotateCw,
   Shield,
   Smartphone,
   Sun,
@@ -182,6 +183,8 @@ export function App() {
   const [transactions, setTransactions] = useState<TransactionRecord[]>([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
+  const [isRefreshingWallet, setIsRefreshingWallet] = useState(false);
+  const [walletRefreshError, setWalletRefreshError] = useState<string | null>(null);
   const [vtuCatalog, setVtuCatalog] = useState<LiveVtuCatalog>(EMPTY_VTU_CATALOG);
   const [isLoadingPrices, setIsLoadingPrices] = useState(false);
   const [priceError, setPriceError] = useState<string | null>(null);
@@ -378,6 +381,50 @@ export function App() {
     if (stage !== 'app' || !user?.id) return;
     void refreshUserFromDatabase(user.id);
   }, [stage, user?.id, refreshUserFromDatabase]);
+
+  const handleRefreshWallet = useCallback(async () => {
+    if (!user?.id || isRefreshingWallet) return;
+    const userId = user.id;
+    setIsRefreshingWallet(true);
+    setWalletRefreshError(null);
+    const startedAt = Date.now();
+    let ok = false;
+    try {
+      const userRes = await gw<Array<Record<string, unknown>>>('/rest/v1/users', {
+        query: { select: '*', id: `eq.${userId}` },
+      });
+      const row =
+        userRes.ok && Array.isArray(userRes.data) && userRes.data.length > 0
+          ? userRes.data[0]
+          : undefined;
+      if (userRes.ok && row) {
+        const wb = Number(row.wallet_balance);
+        const cb = Number(row.cashback_balance);
+        setTransactions(parseTransactionHistory(row.transaction_history));
+        setHistoryError(null);
+        setUser((prev) => {
+          if (!prev || prev.id !== userId) return prev;
+          return {
+            ...prev,
+            walletBalance: Number.isFinite(wb) ? wb : prev.walletBalance,
+            cashbackBalance: Number.isFinite(cb) ? cb : prev.cashbackBalance,
+          };
+        });
+        ok = true;
+      }
+    } catch {
+      ok = false;
+    } finally {
+      const remaining = Math.max(0, 600 - (Date.now() - startedAt));
+      if (remaining > 0) {
+        await new Promise((resolve) => window.setTimeout(resolve, remaining));
+      }
+      setIsRefreshingWallet(false);
+      if (!ok) {
+        setWalletRefreshError("Couldn't refresh. Check your connection and try again.");
+      }
+    }
+  }, [user?.id, isRefreshingWallet]);
 
   useEffect(() => {
     if (stage === 'app' && page === 'history' && user?.id) {
@@ -1805,13 +1852,33 @@ export function App() {
                       <div className="text-4xl font-extrabold font-mono font-tabular mt-1">
                         {balanceHidden ? '₦ •••••••' : formatNaira(user.walletBalance)}
                       </div>
+                      {walletRefreshError && (
+                        <p className="mt-1.5 text-xs font-medium text-red-100">
+                          {walletRefreshError}
+                        </p>
+                      )}
                     </div>
-                    <button
-                      onClick={() => setBalanceHidden(!balanceHidden)}
-                      className="p-2.5 rounded-full bg-white/15 hover:bg-white/25 backdrop-blur"
-                    >
-                      {balanceHidden ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
-                    </button>
+                    <div className="flex items-center gap-1">
+                      <button
+                        onClick={() => setBalanceHidden(!balanceHidden)}
+                        className="p-2.5 rounded-full bg-white/15 hover:bg-white/25 backdrop-blur"
+                        aria-label="Toggle balance visibility"
+                      >
+                        {balanceHidden ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleRefreshWallet()}
+                        disabled={isRefreshingWallet}
+                        aria-label="Refresh wallet balance"
+                        title="Refresh wallet balance"
+                        className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-transparent hover:bg-white/10 inline-flex items-center justify-center transition disabled:opacity-65 disabled:cursor-not-allowed"
+                      >
+                        <RotateCw
+                          className={`w-5 h-5 text-white ${isRefreshingWallet ? 'animate-spin' : ''}`}
+                        />
+                      </button>
+                    </div>
                   </div>
                   <div className="relative flex flex-wrap items-center justify-between gap-3">
                     <span className="px-3 py-1 rounded-full bg-amber-400/20 border border-amber-300/40 text-amber-100 text-xs font-semibold">

@@ -2,7 +2,14 @@ package com.example.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -37,6 +44,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.SupportAgent
@@ -70,10 +78,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -103,12 +113,15 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.StatusFailed
 import com.example.ui.theme.StatusPending
 import com.example.ui.theme.StatusSuccess
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeDashboardScreen(
     state: DrDataUiState,
     onToggleBalance: () -> Unit,
+    onRefreshWallet: suspend () -> Boolean,
     onDismissBanner: () -> Unit,
     onOpenFundSheet: () -> Unit,
     onDismissFundSheet: () -> Unit,
@@ -129,9 +142,12 @@ fun HomeDashboardScreen(
     onLogout: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val profile = state.profile
     var showCreatePermDialog by remember { mutableStateOf(false) }
     var ninInput by remember { mutableStateOf("") }
+    var isRefreshingWallet by remember { mutableStateOf(false) }
+    var walletRefreshError by remember { mutableStateOf<String?>(null) }
     val firstName = profile?.fullName?.trim()?.substringBefore(" ")?.ifBlank { "there" } ?: "there"
     val initials = (profile?.fullName?.trim()?.split(Regex("\\s+"))?.take(2)?.mapNotNull { it.firstOrNull()?.uppercaseChar() }?.joinToString("")?.ifBlank { "DD" } ?: "DD")
     var avatarLoadFailed by remember(profile?.avatarUrl) { mutableStateOf(false) }
@@ -353,7 +369,7 @@ fun HomeDashboardScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 "TOTAL BALANCE",
                                 style = MaterialTheme.typography.labelSmall,
@@ -369,22 +385,79 @@ fun HomeDashboardScreen(
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = JetBrainsMonoFontFamily,
                                 color = Color.White,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
+                            walletRefreshError?.let { errMsg ->
+                                Text(
+                                    text = errMsg,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFFFEE2E2),
+                                    modifier = Modifier
+                                        .padding(top = 4.dp)
+                                        .testTag("wallet_refresh_error")
+                                )
+                            }
                         }
-                        Surface(
-                            shape = CircleShape,
-                            color = Color.White.copy(alpha = 0.14f)
-                        ) {
+                        val refreshRotation = if (isRefreshingWallet) {
+                            val infiniteTransition = rememberInfiniteTransition(label = "wallet_refresh_spin")
+                            infiniteTransition.animateFloat(
+                                initialValue = 0f,
+                                targetValue = 360f,
+                                animationSpec = infiniteRepeatable(
+                                    animation = tween(durationMillis = 750, easing = LinearEasing),
+                                    repeatMode = RepeatMode.Restart
+                                ),
+                                label = "wallet_refresh_angle"
+                            ).value
+                        } else {
+                            0f
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.White.copy(alpha = 0.14f)
+                            ) {
+                                IconButton(
+                                    onClick = onToggleBalance,
+                                    modifier = Modifier.testTag("toggle_balance_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = if (state.isBalanceHidden) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
+                                        contentDescription = "Toggle balance visibility",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
                             IconButton(
-                                onClick = onToggleBalance,
-                                modifier = Modifier.testTag("toggle_balance_btn")
+                                onClick = {
+                                    if (isRefreshingWallet) return@IconButton
+                                    isRefreshingWallet = true
+                                    walletRefreshError = null
+                                    scope.launch {
+                                        val startMs = SystemClock.elapsedRealtime()
+                                        val ok = runCatching { onRefreshWallet() }.getOrDefault(false)
+                                        val elapsed = SystemClock.elapsedRealtime() - startMs
+                                        if (elapsed < 600L) {
+                                            delay(600L - elapsed)
+                                        }
+                                        isRefreshingWallet = false
+                                        if (!ok) {
+                                            walletRefreshError = "Couldn't refresh. Check your connection and try again."
+                                        }
+                                    }
+                                },
+                                enabled = !isRefreshingWallet,
+                                modifier = Modifier.testTag("refresh_wallet_balance_btn")
                             ) {
                                 Icon(
-                                    imageVector = if (state.isBalanceHidden) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
-                                    contentDescription = "Toggle balance visibility",
+                                    imageVector = Icons.Filled.Refresh,
+                                    contentDescription = "Refresh wallet balance",
                                     tint = Color.White,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .rotate(refreshRotation)
                                 )
                             }
                         }
