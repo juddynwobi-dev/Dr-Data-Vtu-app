@@ -181,14 +181,10 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                     activeDb?.userProfileDao()?.getProfile(savedUid)
                 }
                 if (localProfile != null) {
-                    val devKey = withContext(Dispatchers.IO) { secureStorage.getDeveloperApiKey(savedUid).orEmpty() }
                     val webhook = withContext(Dispatchers.IO) { secureStorage.getWebhookUrl(savedUid) }
-                    val useKeyForVtu = withContext(Dispatchers.IO) { secureStorage.getUseApiKeyForVtu(savedUid) }
                     _uiState.update {
                         it.copy(
                             profile = localProfile,
-                            developerApiKey = devKey,
-                            useApiKeyForVtu = useKeyForVtu && devKey.isNotBlank(),
                             webhookUrl = webhook
                         )
                     }
@@ -714,9 +710,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             it.copy(
                 isLoading = true,
                 profile = profile,
-                developerApiKey = secureStorage.getDeveloperApiKey(uid).orEmpty(),
-                useApiKeyForVtu = secureStorage.getUseApiKeyForVtu(uid) &&
-                    !secureStorage.getDeveloperApiKey(uid).isNullOrBlank(),
+                developerApiKey = "",
                 webhookUrl = secureStorage.getWebhookUrl(uid),
                 permBankName = null,
                 permAccountNumber = null,
@@ -1393,12 +1387,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     put("reference", reference)
                 }
-                val activeApiKey = _uiState.value.developerApiKey.trim()
-                val edgeResult = if (_uiState.value.useApiKeyForVtu && activeApiKey.isNotEmpty()) {
-                    SupabaseService.invokeVtuApiWithKey(activeApiKey, payload)
-                } else {
-                    SupabaseService.invokeVtuEdgeFunction(payload)
-                }
+                val edgeResult = SupabaseService.invokeVtuEdgeFunction(payload)
                 if (edgeResult.isFailure) {
                     val failureMsg = friendlyFailure(
                         edgeResult.exceptionOrNull(),
@@ -2446,36 +2435,13 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 return@launch
             }
-            secureStorage.saveDeveloperApiKey(profile.id, newKey)
             _uiState.update {
                 it.copy(
                     isLoading = false,
                     developerApiKey = newKey,
-                    statusBanner = "Developer API key generated and stored securely."
+                    statusBanner = "Developer API key generated. Copy it now—it is not stored in the app."
                 )
             }
-        }
-    }
-
-    fun setUseApiKeyForVtu(enabled: Boolean) {
-        val state = _uiState.value
-        val uid = state.profile?.id ?: return
-        if (enabled && state.developerApiKey.isBlank()) {
-            _uiState.update {
-                it.copy(errorMessage = "Generate a Developer API key first to use vtu-api.")
-            }
-            return
-        }
-        secureStorage.saveUseApiKeyForVtu(uid, enabled)
-        _uiState.update {
-            it.copy(
-                useApiKeyForVtu = enabled,
-                statusBanner = if (enabled) {
-                    "In-app VTU orders will now call vtu-api using your API key."
-                } else {
-                    "In-app VTU orders switched back to standard session checkout."
-                }
-            )
         }
     }
 

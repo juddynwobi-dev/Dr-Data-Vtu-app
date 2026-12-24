@@ -1099,33 +1099,6 @@ object SupabaseService {
         resp.body
     }
 
-    /**
-     * Call the public vtu-api Edge Function directly using the user's generated API key
-     * (never substituting the user's login JWT).
-     */
-    suspend fun invokeVtuApiWithKey(apiKey: String, payload: JsonObject): Result<String> = runCatching {
-        val cleanKey = apiKey.trim()
-        require(cleanKey.isNotEmpty()) { "Generate a Developer API key first." }
-        val resp = withContext(Dispatchers.IO) {
-            val requestBody = payload.toString().toRequestBody(JSON_MEDIA_TYPE)
-            val request = Request.Builder()
-                .url(EdgeFunctions.VTU_API_URL)
-                .header("Authorization", "Bearer $cleanKey")
-                .header("Content-Type", "application/json")
-                .post(requestBody)
-                .build()
-            httpClient.newCall(request).execute().use { response ->
-                val raw = response.body?.string().orEmpty()
-                GatewayResponse(response.code, raw)
-            }
-        }
-        val failureMessage = detectVtuPurchaseFailure(resp.body, resp.code, resp.isSuccessful)
-        if (failureMessage != null) {
-            throw GatewayException(resp.code, failureMessage)
-        }
-        resp.body
-    }
-
     private fun detectVtuPurchaseFailure(rawBody: String, statusCode: Int, isHttpOk: Boolean): String? {
         val lowerRaw = rawBody.lowercase()
         val providerBalanceKeywords = listOf(

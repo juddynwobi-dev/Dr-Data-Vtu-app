@@ -101,7 +101,6 @@ data class DrDataUiState(
     val showSupportDialog: Boolean = false,
     val showFundSheet: Boolean = false,
     val developerApiKey: String = "",
-    val useApiKeyForVtu: Boolean = false,
     val webhookUrl: String = "",
     val dailyApiCalls: Int = 0,
     val rateLimitPerMin: Int = 120,

@@ -922,7 +922,6 @@ private fun ActionTile(
 fun DevForumScreen(
     state: DrDataUiState,
     onGenerateApiKey: () -> Unit,
-    onToggleUseApiKeyForVtu: (Boolean) -> Unit,
     onSaveWebhook: (String) -> Unit,
     onSelectCategory: (String) -> Unit,
     onToggleLike: (String) -> Unit,
@@ -1052,15 +1051,25 @@ fun DevForumScreen(
         // VTU API Endpoint Card
         item {
             val endpointUrl = EdgeFunctions.VTU_API_URL
-            val sampleKeyDisplay = if (state.developerApiKey.isBlank()) "YOUR_API_KEY" else state.developerApiKey.take(10) + "••••"
-            val sampleKeyCopy = if (state.developerApiKey.isBlank()) "YOUR_API_KEY" else state.developerApiKey
-            val curlDisplay = buildString {
-                appendLine("curl -X POST $endpointUrl \\")
-                appendLine("  -H \"Authorization: Bearer $sampleKeyDisplay\" \\")
+            val purchaseCurl = buildString {
+                appendLine("curl -X POST https://ogqvphevsfqquevqzvga.supabase.co/functions/v1/vtu-api \\")
+                appendLine("  -H \"Authorization: Bearer YOUR_API_KEY\" \\")
                 appendLine("  -H \"Content-Type: application/json\" \\")
-                append("  -d '{\"service_type\":\"data\",\"service_id\":\"mtn-data\",\"plan\":\"mtn-1gb\",\"provider\":\"MTN\",\"recipient\":\"08031234567\",\"reference\":\"DRD-1001\"}'")
+                append("  -d '{\"reference\":\"DRD-1001\",\"service\":\"data\",\"network\":\"mtn\",\"plan_id\":\"PLAN_CODE\",\"phone\":\"08031234567\"}'")
             }
-            val curlCopy = curlDisplay.replace(sampleKeyDisplay, sampleKeyCopy)
+            val checkCurl = buildString {
+                appendLine("curl \"https://ogqvphevsfqquevqzvga.supabase.co/functions/v1/vtu-api?reference=DRD-1001\" \\")
+                append("  -H \"Authorization: Bearer YOUR_API_KEY\"")
+            }
+            val fields = listOf(
+                "reference: required, 6 to 64 characters (letters, numbers, - _ .), new for every purchase",
+                "service: airtime | data | cable | cable_verify | electricity | electricity_verify | exam_pin",
+                "network: mtn | airtel | glo | 9mobile",
+                "phone: for airtime and data",
+                "amount: for airtime and electricity only",
+                "plan_id: for data, cable and exam_pin",
+                "quantity: 1 to 10, for exam_pin only"
+            )
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(18.dp),
@@ -1072,7 +1081,7 @@ fun DevForumScreen(
                         Text("VTU API Endpoint", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     }
                     Text(
-                        "Use your generated API key as a Bearer token to call Dr Data VTU services directly.",
+                        "Use your generated API key as a Bearer token to call Dr Data VTU services from your server.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1103,46 +1112,57 @@ fun DevForumScreen(
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
                     ) {
                         Text(
-                            curlDisplay,
+                            purchaseCurl,
                             fontFamily = FontFamily.Monospace,
                             style = MaterialTheme.typography.labelSmall,
                             modifier = Modifier.fillMaxWidth().padding(12.dp)
                         )
                     }
                     OutlinedButton(
-                        onClick = { copyText(context, "VTU API cURL", curlCopy) },
+                        onClick = { copyText(context, "VTU API cURL", purchaseCurl) },
                         modifier = Modifier.testTag("copy_vtu_api_curl_btn")
                     ) {
                         Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Copy cURL")
                     }
-                    HorizontalDivider()
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Fields", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        fields.forEach { line ->
                             Text(
-                                "Use API key for in-app VTU",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                if (state.developerApiKey.isBlank()) "Generate an API key above to enable."
-                                else "Routes data, airtime & bill orders through vtu-api with your key.",
+                                "• $line",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Switch(
-                            checked = state.useApiKeyForVtu && state.developerApiKey.isNotBlank(),
-                            onCheckedChange = onToggleUseApiKeyForVtu,
-                            enabled = state.developerApiKey.isNotBlank(),
-                            modifier = Modifier.testTag("use_api_key_vtu_switch")
+                    }
+                    HorizontalDivider()
+                    Text("Check a purchase", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                    ) {
+                        Text(
+                            checkCurl,
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.fillMaxWidth().padding(12.dp)
                         )
                     }
+                    OutlinedButton(
+                        onClick = { copyText(context, "Check Purchase cURL", checkCurl) },
+                        modifier = Modifier.testTag("copy_vtu_api_check_curl_btn")
+                    ) {
+                        Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Copy Check cURL")
+                    }
+                    Text(
+                        "Keep your key on your server only. Purchases are charged to your wallet. Reusing a reference never buys twice.",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }

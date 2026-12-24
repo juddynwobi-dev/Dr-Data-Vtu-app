@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name">Dr Data</string>
     <string name="app_tagline">Fast, secure VTU &amp; bill payments</string>
-    <string name="app_footer_version">Dr Data • Version 11.0.0</string>
+    <string name="app_footer_version">Dr Data • Version 12.0.0</string>
     <string name="support_email">juddynwobi@gmail.com</string>
     <string name="support_email_subject">Dr Data App Support Request</string>
     <string name="support_phone_display">07025070367</string>

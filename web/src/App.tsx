@@ -44,7 +44,6 @@ import {
   SUPPORT_INFO,
 } from './lib/phone';
 import {
-  callVtuApiWithKey,
   checkEmailRegistered,
   clearSessionTokens,
   detectVtuPurchaseFailure,
@@ -196,7 +195,6 @@ export function App() {
   const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
   const [avatarError, setAvatarError] = useState<string | null>(null);
   const [apiKey, setApiKey] = useState('');
-  const [useApiKeyForVtu, setUseApiKeyForVtu] = useState(false);
   const [webhookUrl, setWebhookUrl] = useState('');
   const [dailyCalls, setDailyCalls] = useState(0);
   const [topics, setTopics] = useState<ForumTopic[]>(DEFAULT_FORUM_TOPICS);
@@ -925,13 +923,10 @@ export function App() {
     // Fixed-price plans are priced strictly on the server from vtu_prices; send amount only for variable services.
     if (isVariableAmount) body.amount = p.amount;
 
-    const res =
-      useApiKeyForVtu && apiKey.trim()
-        ? await callVtuApiWithKey(apiKey, body)
-        : await gw(EDGE_FUNCTIONS.gsubzVtuServices, {
-            method: 'POST',
-            body,
-          });
+    const res = await gw(EDGE_FUNCTIONS.gsubzVtuServices, {
+      method: 'POST',
+      body,
+    });
     const failureMsg = detectVtuPurchaseFailure(res);
     if (failureMsg) {
       const failedTx: TransactionRecord = {
@@ -2009,19 +2004,6 @@ export function App() {
           {page === 'forum' && user && (
             <DevForumView
               apiKey={apiKey}
-              useApiKeyForVtu={useApiKeyForVtu}
-              onToggleUseApiKeyForVtu={(enabled) => {
-                if (enabled && !apiKey.trim()) {
-                  showToast('Generate a Developer API key first to use vtu-api.');
-                  return;
-                }
-                setUseApiKeyForVtu(enabled);
-                showToast(
-                  enabled
-                    ? 'In-app VTU orders will now call vtu-api using your API key.'
-                    : 'In-app VTU orders switched back to standard session checkout.',
-                );
-              }}
               webhookUrl={webhookUrl}
               dailyCalls={dailyCalls}
               topics={topics}

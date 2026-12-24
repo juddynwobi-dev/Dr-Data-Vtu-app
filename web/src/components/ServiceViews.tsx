@@ -1289,8 +1289,6 @@ export const HistoryView: React.FC<{
 
 export const DevForumView: React.FC<{
   apiKey: string;
-  useApiKeyForVtu: boolean;
-  onToggleUseApiKeyForVtu: (enabled: boolean) => void;
   webhookUrl: string;
   dailyCalls: number;
   topics: ForumTopic[];
@@ -1302,8 +1300,6 @@ export const DevForumView: React.FC<{
   onToast: (msg: string) => void;
 }> = ({
   apiKey,
-  useApiKeyForVtu,
-  onToggleUseApiKeyForVtu,
   webhookUrl,
   dailyCalls,
   topics,
@@ -1400,7 +1396,7 @@ export const DevForumView: React.FC<{
             <KeyRound className="w-4 h-4 text-brand" /> VTU API Endpoint
           </div>
           <p className="text-xs text-slate-500">
-            Use your generated API key as a Bearer token to call Dr Data VTU services directly.
+            Use your generated API key as a Bearer token to call Dr Data VTU services from your server.
           </p>
         </div>
         <div className="flex items-center justify-between gap-2 rounded-xl bg-slate-100 dark:bg-navy-card px-4 py-3 font-mono text-xs">
@@ -1418,14 +1414,13 @@ export const DevForumView: React.FC<{
           </button>
         </div>
         <pre className="rounded-xl bg-slate-100 dark:bg-navy-card p-3.5 text-[11px] font-mono overflow-x-auto whitespace-pre-wrap break-all">{`curl -X POST https://ogqvphevsfqquevqzvga.supabase.co/functions/v1/vtu-api \\
-  -H "Authorization: Bearer ${apiKey ? `${apiKey.slice(0, 10)}••••` : 'YOUR_API_KEY'}" \\
+  -H "Authorization: Bearer YOUR_API_KEY" \\
   -H "Content-Type: application/json" \\
-  -d '{"service_type":"data","service_id":"mtn-data","plan":"mtn-1gb","provider":"MTN","recipient":"08031234567","reference":"DRD-1001"}'`}</pre>
+  -d '{"reference":"DRD-1001","service":"data","network":"mtn","plan_id":"PLAN_CODE","phone":"08031234567"}'`}</pre>
         <button
           type="button"
           onClick={() => {
-            const key = apiKey || 'YOUR_API_KEY';
-            const cmd = `curl -X POST https://ogqvphevsfqquevqzvga.supabase.co/functions/v1/vtu-api \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"service_type":"data","service_id":"mtn-data","plan":"mtn-1gb","provider":"MTN","recipient":"08031234567","reference":"DRD-1001"}'`;
+            const cmd = `curl -X POST https://ogqvphevsfqquevqzvga.supabase.co/functions/v1/vtu-api \\\n  -H "Authorization: Bearer YOUR_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"reference":"DRD-1001","service":"data","network":"mtn","plan_id":"PLAN_CODE","phone":"08031234567"}'`;
             navigator.clipboard?.writeText(cmd);
             onToast('VTU API cURL copied');
           }}
@@ -1433,23 +1428,37 @@ export const DevForumView: React.FC<{
         >
           <Copy className="w-3.5 h-3.5" /> Copy cURL
         </button>
-        <div className="pt-3 border-t border-slate-200 dark:border-navy-outline flex items-center justify-between gap-4">
-          <div>
-            <div className="text-sm font-semibold">Use API key for in-app VTU</div>
-            <div className="text-xs text-slate-500">
-              {apiKey
-                ? 'Routes data, airtime & bill orders through vtu-api with your key.'
-                : 'Generate an API key above to enable.'}
-            </div>
-          </div>
-          <input
-            type="checkbox"
-            checked={Boolean(useApiKeyForVtu && apiKey)}
-            disabled={!apiKey}
-            onChange={(e) => onToggleUseApiKeyForVtu(e.target.checked)}
-            className="h-5 w-5 accent-brand cursor-pointer disabled:opacity-50"
-          />
+        <div className="space-y-1.5 text-xs text-slate-600 dark:text-slate-300">
+          <div className="font-semibold text-slate-800 dark:text-slate-100">Fields</div>
+          <ul className="list-disc pl-5 space-y-1">
+            <li>reference: required, 6 to 64 characters (letters, numbers, - _ .), new for every purchase</li>
+            <li>service: airtime | data | cable | cable_verify | electricity | electricity_verify | exam_pin</li>
+            <li>network: mtn | airtel | glo | 9mobile</li>
+            <li>phone: for airtime and data</li>
+            <li>amount: for airtime and electricity only</li>
+            <li>plan_id: for data, cable and exam_pin</li>
+            <li>quantity: 1 to 10, for exam_pin only</li>
+          </ul>
         </div>
+        <div className="pt-3 border-t border-slate-200 dark:border-navy-outline space-y-3">
+          <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">Check a purchase</div>
+          <pre className="rounded-xl bg-slate-100 dark:bg-navy-card p-3.5 text-[11px] font-mono overflow-x-auto whitespace-pre-wrap break-all">{`curl "https://ogqvphevsfqquevqzvga.supabase.co/functions/v1/vtu-api?reference=DRD-1001" \\
+  -H "Authorization: Bearer YOUR_API_KEY"`}</pre>
+          <button
+            type="button"
+            onClick={() => {
+              const cmd = `curl "https://ogqvphevsfqquevqzvga.supabase.co/functions/v1/vtu-api?reference=DRD-1001" \\\n  -H "Authorization: Bearer YOUR_API_KEY"`;
+              navigator.clipboard?.writeText(cmd);
+              onToast('Check Purchase cURL copied');
+            }}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-navy-outline px-4 py-2 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-navy-card"
+          >
+            <Copy className="w-3.5 h-3.5" /> Copy Check cURL
+          </button>
+        </div>
+        <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
+          Keep your key on your server only. Purchases are charged to your wallet. Reusing a reference never buys twice.
+        </p>
       </div>
 
       <div className="rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-5 space-y-3">
