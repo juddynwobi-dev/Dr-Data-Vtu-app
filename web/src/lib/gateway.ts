@@ -161,11 +161,19 @@ const FAILURE_STATUS_TOKENS = new Set([
   'api_error',
 ]);
 
+function stripUndefined(raw?: string | null): string {
+  return (raw ?? '')
+    .replace(/\bundefined\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function formatPurchaseFailure(rawReason?: string | null): string {
-  const cleaned = (rawReason ?? '').replace(/supabase/gi, 'server').trim();
+  const cleaned = stripUndefined((rawReason ?? '').replace(/supabase/gi, 'server'));
   const lower = cleaned.toLowerCase();
   if (
     !cleaned ||
+    lower === 'null' ||
     PROVIDER_BALANCE_KEYWORDS.some((kw) => lower.includes(kw)) ||
     lower.includes('gsubz') ||
     lower.includes('provider') ||
@@ -177,12 +185,33 @@ function formatPurchaseFailure(rawReason?: string | null): string {
   return lower.startsWith('purchase failed') ? cleaned : `Purchase failed: ${cleaned}`;
 }
 
+function extractCleanVtuError(obj: Record<string, unknown>, depth = 0): string | null {
+  if (depth > 4) return null;
+  for (const k of ['error', 'message', 'msg', 'description', 'response_description', 'reason', 'detail', 'details']) {
+    const val = obj[k];
+    if (typeof val === 'string') {
+      const cleaned = stripUndefined(val);
+      if (cleaned && !['null', 'false', 'none'].includes(cleaned.toLowerCase())) return cleaned;
+    } else if (val && typeof val === 'object' && !Array.isArray(val) && k === 'error') {
+      const nested = extractCleanVtuError(val as Record<string, unknown>, depth + 1);
+      if (nested) return nested;
+    }
+  }
+  for (const k of ['data', 'response', 'result']) {
+    const nested = obj[k];
+    if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+      const found = extractCleanVtuError(nested as Record<string, unknown>, depth + 1);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
 function inspectVtuObject(obj: Record<string, unknown>, depth = 0): string | null {
   if (depth > 4) return null;
 
   if (obj.success === false || obj.ok === false) {
-    const candidate = obj.description ?? obj.message ?? obj.msg ?? obj.error;
-    return typeof candidate === 'string' && candidate.trim() ? candidate.trim() : 'failed';
+    return extractCleanVtuError(obj) ?? 'failed';
   }
 
   if (typeof obj.status === 'string') {
@@ -194,8 +223,7 @@ function inspectVtuObject(obj: Record<string, unknown>, depth = 0): string | nul
       statusLower.includes('unsuccessful') ||
       statusLower.includes('error')
     ) {
-      const candidate = obj.description ?? obj.message ?? obj.msg ?? obj.error;
-      return typeof candidate === 'string' && candidate.trim() ? candidate.trim() : statusLower;
+      return extractCleanVtuError(obj) ?? statusLower;
     }
   }
 
@@ -203,8 +231,7 @@ function inspectVtuObject(obj: Record<string, unknown>, depth = 0): string | nul
     const codeStr = String(obj.code).trim().toLowerCase();
     const numCode = Number(codeStr);
     if ((Number.isFinite(numCode) && numCode >= 400) || FAILURE_STATUS_TOKENS.has(codeStr)) {
-      const candidate = obj.description ?? obj.message ?? obj.msg ?? obj.error;
-      return typeof candidate === 'string' && candidate.trim() ? candidate.trim() : codeStr;
+      return extractCleanVtuError(obj) ?? codeStr;
     }
   }
 
@@ -212,9 +239,9 @@ function inspectVtuObject(obj: Record<string, unknown>, depth = 0): string | nul
   if (errVal === true) return 'error';
   if (typeof errVal === 'string') {
     const lower = errVal.trim().toLowerCase();
-    if (lower && !['null', 'false', 'none', '0'].includes(lower)) return errVal.trim();
+    if (lower && !['null', 'false', 'none', '0', 'undefined'].includes(lower)) return stripUndefined(errVal);
   } else if (errVal && typeof errVal === 'object' && !Array.isArray(errVal) && Object.keys(errVal).length > 0) {
-    return 'error';
+    return extractCleanVtuError(errVal as Record<string, unknown>) ?? 'error';
   }
 
   const textKeys = [
@@ -241,7 +268,7 @@ function inspectVtuObject(obj: Record<string, unknown>, depth = 0): string | nul
       lower.includes('unable to process') ||
       lower.includes('unable to complete')
     ) {
-      return val.trim();
+      return stripUndefined(val);
     }
   }
 
@@ -261,28 +288,65 @@ export function detectVtuPurchaseFailure(res: GwResponse): string | null {
     if (res.status === 0) {
       return res.error ?? OFFLINE_MESSAGE;
     }
-    const nestedReason =
+    const objReason =
       res.data && typeof res.data === 'object' && !Array.isArray(res.data)
-        ? inspectVtuObject(res.data as Record<string, unknown>, 0)
+        ? extractCleanVtuError(res.data as Record<string, unknown>) ??
+          inspectVtuObject(res.data as Record<string, unknown>, 0)
         : null;
     const reason =
-      res.error ??
-      nestedReason ??
+      objReason ??
+      stripUndefined(res.error) ??
       (PROVIDER_BALANCE_KEYWORDS.some((kw) => lowerRaw.includes(kw)) ? 'insufficient' : null);
     return formatPurchaseFailure(reason);
   }
-  if (res.data && typeof res.data === 'object' && !Array.isArray(res.data)) {
-    const detected = inspectVtuObject(res.data as Record<string, unknown>, 0);
-    if (detected) return formatPurchaseFailure(detected);
-  } else if (
-    PROVIDER_BALANCE_KEYWORDS.some((kw) => lowerRaw.includes(kw)) ||
-    lowerRaw.includes('transaction failed') ||
-    lowerRaw.includes('order failed') ||
-    lowerRaw.includes('purchase failed')
-  ) {
+  if (!res.data || typeof res.data !== 'object' || Array.isArray(res.data)) {
     return 'Purchase failed. Please try again later.';
   }
+  const obj = res.data as Record<string, unknown>;
+  const detected = inspectVtuObject(obj, 0);
+  if (detected) return formatPurchaseFailure(detected);
+  if (obj.success !== true) {
+    return formatPurchaseFailure(extractCleanVtuError(obj));
+  }
   return null;
+}
+
+export async function verifyVtuCustomer(
+  service: 'electricity_verify' | 'cable_verify',
+  serviceId: string,
+  customerId: string,
+): Promise<{ ok: boolean; customerName?: string; error?: string }> {
+  const cleanService = service.trim();
+  if (!cleanService) {
+    return { ok: false, error: 'Something went wrong, please try again' };
+  }
+  const res = await gw<Record<string, unknown>>(EDGE_FUNCTIONS.gsubzVtuServices, {
+    method: 'POST',
+    body: {
+      service: cleanService,
+      service_id: serviceId.trim().toLowerCase(),
+      customer_id: customerId.trim(),
+    },
+  });
+  const failure = detectVtuPurchaseFailure(res);
+  if (failure) {
+    return { ok: false, error: failure };
+  }
+  const data = (res.data ?? {}) as Record<string, unknown>;
+  const pickName = (obj: unknown): string | undefined => {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
+    const rec = obj as Record<string, unknown>;
+    for (const k of ['customer_name', 'customerName', 'Customer_Name', 'name', 'account_name', 'accountName', 'subscriber_name']) {
+      const v = rec[k];
+      if (typeof v === 'string') {
+        const cleaned = stripUndefined(v);
+        if (cleaned && cleaned.toLowerCase() !== 'null') return cleaned;
+      }
+    }
+    return undefined;
+  };
+  const customerName = pickName(data) ?? pickName(data.data) ?? pickName(data.response) ?? 'Verified Customer';
+  return { ok: true, customerName };
 }
 
 async function refreshSession(): Promise<boolean> {

@@ -184,7 +184,8 @@ export function App() {
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [isRefreshingWallet, setIsRefreshingWallet] = useState(false);
-  const [walletRefreshError, setWalletRefreshError] = useState<string | null>(null);
+  const [walletToast, setWalletToast] = useState<string | null>(null);
+  const walletToastTimerRef = React.useRef<number | null>(null);
   const [vtuCatalog, setVtuCatalog] = useState<LiveVtuCatalog>(EMPTY_VTU_CATALOG);
   const [isLoadingPrices, setIsLoadingPrices] = useState(false);
   const [priceError, setPriceError] = useState<string | null>(null);
@@ -382,49 +383,75 @@ export function App() {
     void refreshUserFromDatabase(user.id);
   }, [stage, user?.id, refreshUserFromDatabase]);
 
+  const showWalletToast = useCallback((msg: string) => {
+    setWalletToast(msg);
+    if (walletToastTimerRef.current !== null) {
+      window.clearTimeout(walletToastTimerRef.current);
+    }
+    walletToastTimerRef.current = window.setTimeout(() => {
+      setWalletToast(null);
+      walletToastTimerRef.current = null;
+    }, 2800);
+  }, []);
+
   const handleRefreshWallet = useCallback(async () => {
     if (!user?.id || isRefreshingWallet) return;
     const userId = user.id;
     setIsRefreshingWallet(true);
-    setWalletRefreshError(null);
     const startedAt = Date.now();
-    let ok = false;
+    let result: { kind: 'ok'; balance: number } | { kind: 'offline' } | { kind: 'fail' } = {
+      kind: 'fail',
+    };
     try {
-      const userRes = await gw<Array<Record<string, unknown>>>('/rest/v1/users', {
-        query: { select: '*', id: `eq.${userId}` },
-      });
-      const row =
-        userRes.ok && Array.isArray(userRes.data) && userRes.data.length > 0
-          ? userRes.data[0]
-          : undefined;
-      if (userRes.ok && row) {
-        const wb = Number(row.wallet_balance);
-        const cb = Number(row.cashback_balance);
-        setTransactions(parseTransactionHistory(row.transaction_history));
-        setHistoryError(null);
-        setUser((prev) => {
-          if (!prev || prev.id !== userId) return prev;
-          return {
-            ...prev,
-            walletBalance: Number.isFinite(wb) ? wb : prev.walletBalance,
-            cashbackBalance: Number.isFinite(cb) ? cb : prev.cashbackBalance,
-          };
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        result = { kind: 'offline' };
+      } else {
+        const userRes = await gw<Array<Record<string, unknown>>>('/rest/v1/users', {
+          query: { select: '*', id: `eq.${userId}` },
         });
-        ok = true;
+        const row =
+          userRes.ok && Array.isArray(userRes.data) && userRes.data.length > 0
+            ? userRes.data[0]
+            : undefined;
+        if (userRes.ok && row) {
+          const wb = Number(row.wallet_balance);
+          const cb = Number(row.cashback_balance);
+          const nextBalance = Number.isFinite(wb) ? wb : user.walletBalance;
+          setTransactions(parseTransactionHistory(row.transaction_history));
+          setHistoryError(null);
+          setUser((prev) => {
+            if (!prev || prev.id !== userId) return prev;
+            return {
+              ...prev,
+              walletBalance: Number.isFinite(wb) ? wb : prev.walletBalance,
+              cashbackBalance: Number.isFinite(cb) ? cb : prev.cashbackBalance,
+            };
+          });
+          result = { kind: 'ok', balance: nextBalance };
+        } else if (userRes.status === 0) {
+          result = { kind: 'offline' };
+        }
       }
     } catch {
-      ok = false;
+      result =
+        typeof navigator !== 'undefined' && navigator.onLine === false
+          ? { kind: 'offline' }
+          : { kind: 'fail' };
     } finally {
       const remaining = Math.max(0, 600 - (Date.now() - startedAt));
       if (remaining > 0) {
         await new Promise((resolve) => window.setTimeout(resolve, remaining));
       }
       setIsRefreshingWallet(false);
-      if (!ok) {
-        setWalletRefreshError("Couldn't refresh. Check your connection and try again.");
+      if (result.kind === 'ok') {
+        showWalletToast(`Balance refreshed: ${formatNaira(result.balance)}`);
+      } else if (result.kind === 'offline') {
+        showWalletToast('No network connection. Please turn your data on and try again.');
+      } else {
+        showWalletToast("Couldn't refresh. Check your connection and try again.");
       }
     }
-  }, [user?.id, isRefreshingWallet]);
+  }, [user?.id, user?.walletBalance, isRefreshingWallet, showWalletToast]);
 
   useEffect(() => {
     if (stage === 'app' && page === 'history' && user?.id) {
@@ -943,6 +970,7 @@ export function App() {
     serviceId?: string;
     plan?: string;
     quantity?: number;
+    meterType?: string;
     cashbackRate?: number;
     customerName?: string;
   }) => {
@@ -954,27 +982,101 @@ export function App() {
       return showToast('Insufficient wallet balance.');
     }
     const normalizedType = p.serviceType.toLowerCase();
-    const isVariableAmount = normalizedType === 'airtime' || normalizedType === 'electricity';
+    const mappedService =
+      normalizedType === 'airtime'
+        ? 'airtime'
+        : normalizedType === 'data'
+          ? 'data'
+          : normalizedType === 'cable' || normalizedType === 'cable_tv'
+            ? 'cable'
+            : normalizedType === 'electricity'
+              ? 'electricity'
+              : normalizedType === 'education' || normalizedType === 'exam_pin'
+                ? 'exam_pin'
+                : '';
+    if (!mappedService) {
+      return showToast('Something went wrong, please try again');
+    }
     if (normalizedType === 'airtime') {
       const liveMin = findAirtimeRate(vtuCatalog.airtimeRates, p.provider)?.minAmount ?? null;
       if (liveMin !== null && p.amount < liveMin) {
         return showToast(`Minimum airtime amount for ${p.provider} is ₦${liveMin.toLocaleString()}.`);
       }
     }
+    const normalizeNetwork = (raw: string): string => {
+      const v = raw.trim().toLowerCase();
+      if (v === 'etisalat') return '9mobile';
+      return v;
+    };
+    const normalizeDiscoServiceId = (raw: string): string => {
+      const clean = raw.trim().toLowerCase();
+      if (clean.includes('-electric')) return clean;
+      const map: Record<string, string> = {
+        ikedc: 'ikeja-electric',
+        ikeja: 'ikeja-electric',
+        ekedc: 'eko-electric',
+        eko: 'eko-electric',
+        aedc: 'abuja-electric',
+        abuja: 'abuja-electric',
+        ibedc: 'ibadan-electric',
+        ibadan: 'ibadan-electric',
+        eedc: 'enugu-electric',
+        enugu: 'enugu-electric',
+        phed: 'portharcourt-electric',
+        'port harcourt': 'portharcourt-electric',
+        portharcourt: 'portharcourt-electric',
+        kedco: 'kano-electric',
+        kano: 'kano-electric',
+        kaedco: 'kaduna-electric',
+        kaduna: 'kaduna-electric',
+        jed: 'jos-electric',
+        jos: 'jos-electric',
+        bedc: 'benin-electric',
+        benin: 'benin-electric',
+      };
+      return map[clean] ?? clean;
+    };
+
     const cashbackPreview = calculateCashbackFloor(p.amount, (p.cashbackRate ?? 0) * 100);
     const reference = `DRD-${Date.now()}-${Math.floor(100 + Math.random() * 899)}`;
 
     const body: Record<string, unknown> = {
-      service_type: normalizedType === 'cable_tv' ? 'cable' : normalizedType,
-      provider: p.provider,
-      recipient: p.recipient,
-      reference,
+      service: mappedService,
+      client_reference: reference,
     };
-    if (p.serviceId) body.service_id = p.serviceId;
-    if (p.plan) body.plan = p.plan;
-    if (p.quantity && p.quantity > 0) body.quantity = p.quantity;
-    // Fixed-price plans are priced strictly on the server from vtu_prices; send amount only for variable services.
-    if (isVariableAmount) body.amount = p.amount;
+    if (mappedService === 'airtime') {
+      body.network = normalizeNetwork(p.provider);
+      body.phone = p.recipient.trim();
+      body.amount = p.amount;
+    } else if (mappedService === 'data') {
+      const cleanSid = p.serviceId?.trim().toLowerCase() ?? '';
+      if (cleanSid) {
+        body.service_id = cleanSid;
+      } else {
+        body.network = normalizeNetwork(p.provider);
+      }
+      body.plan_id = p.plan?.trim() ?? '';
+      body.phone = p.recipient.trim();
+    } else if (mappedService === 'cable') {
+      body.service_id = p.serviceId?.trim().toLowerCase() || p.provider.trim().toLowerCase();
+      body.plan_id = p.plan?.trim() ?? '';
+      body.customer_id = p.recipient.trim();
+    } else if (mappedService === 'electricity') {
+      body.service_id = normalizeDiscoServiceId(p.serviceId?.trim() || p.provider);
+      body.customer_id = p.recipient.trim();
+      const mt = (p.meterType ?? 'prepaid').trim().toLowerCase();
+      body.meter_type = mt === 'postpaid' ? 'postpaid' : 'prepaid';
+      body.amount = p.amount;
+    } else if (mappedService === 'exam_pin') {
+      body.service_id = p.serviceId?.trim().toLowerCase() || p.provider.trim().toLowerCase();
+      body.quantity = Math.max(1, p.quantity ?? 1);
+      const isPhone = /^\d{10,}$/.test(p.recipient.trim());
+      body.phone = isPhone ? p.recipient.trim() : user.phone.trim() || p.recipient.trim();
+    }
+
+    if (typeof body.service !== 'string' || !body.service.trim()) {
+      return showToast('Something went wrong, please try again');
+    }
 
     const res = await gw(EDGE_FUNCTIONS.gsubzVtuServices, {
       method: 'POST',
@@ -1852,11 +1954,6 @@ export function App() {
                       <div className="text-4xl font-extrabold font-mono font-tabular mt-1">
                         {balanceHidden ? '₦ •••••••' : formatNaira(user.walletBalance)}
                       </div>
-                      {walletRefreshError && (
-                        <p className="mt-1.5 text-xs font-medium text-red-100">
-                          {walletRefreshError}
-                        </p>
-                      )}
                     </div>
                     <div className="flex items-center gap-1">
                       <button
@@ -2316,6 +2413,20 @@ export function App() {
 
       {activeReceipt && (
         <ReceiptModal tx={activeReceipt} onClose={() => setActiveReceipt(null)} onToast={showToast} />
+      )}
+      {walletToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-20 lg:bottom-8 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 rounded-[18px] bg-[#1B2228]/95 text-white px-4 py-3 text-sm font-medium shadow-2xl max-w-[calc(100vw-2.5rem)]"
+        >
+          <img
+            src="/dr-data-icon.png"
+            alt="Dr Data Logo"
+            className="w-7 h-7 rounded-lg object-cover shrink-0"
+          />
+          <span>{walletToast}</span>
+        </div>
       )}
       {toast && <ToastBanner message={toast} />}
     </div>

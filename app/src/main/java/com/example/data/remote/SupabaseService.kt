@@ -1087,6 +1087,10 @@ object SupabaseService {
     // ---- Edge Function helpers ----
 
     suspend fun invokeVtuEdgeFunction(payload: JsonObject): Result<String> = runCatching {
+        val serviceField = (payload["service"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        if (serviceField.isBlank()) {
+            throw GatewayException(400, "Something went wrong, please try again")
+        }
         val resp = gw(
             path = EdgeFunctions.GSUBZ_VTU_SERVICES,
             method = "POST",
@@ -1097,6 +1101,81 @@ object SupabaseService {
             throw GatewayException(resp.code, failureMessage)
         }
         resp.body
+    }
+
+    suspend fun verifyVtuCustomer(
+        service: String,
+        serviceId: String,
+        customerId: String
+    ): Result<String> = runCatching {
+        val cleanService = service.trim()
+        if (cleanService.isBlank()) {
+            throw GatewayException(400, "Something went wrong, please try again")
+        }
+        val payload = buildJsonObject {
+            put("service", cleanService)
+            put("service_id", serviceId.trim().lowercase())
+            put("customer_id", customerId.trim())
+        }
+        val resp = gw(
+            path = EdgeFunctions.GSUBZ_VTU_SERVICES,
+            method = "POST",
+            body = payload
+        )
+        val root = parseJsonObject(resp.body)
+        val isSuccess = resp.isSuccessful &&
+            root != null &&
+            (root["success"] as? JsonPrimitive)?.booleanOrNull == true
+        if (!isSuccess) {
+            val rawErr = extractCleanErrorFromJson(root, resp.body)
+            val cleaned = rawErr?.replace(Regex("\\bundefined\\b", RegexOption.IGNORE_CASE), "")?.trim().orEmpty()
+            val msg = if (cleaned.isNotBlank()) "Purchase failed: $cleaned" else "Purchase failed. Please try again later."
+            throw GatewayException(resp.code, msg)
+        }
+        fun pickName(obj: JsonObject?): String? {
+            if (obj == null) return null
+            val keys = listOf(
+                "customer_name", "customerName", "Customer_Name",
+                "name", "account_name", "accountName", "subscriber_name"
+            )
+            for (k in keys) {
+                val prim = obj[k] as? JsonPrimitive ?: continue
+                val v = prim.contentOrNull?.trim().orEmpty()
+                if (v.isNotBlank() && !v.equals("null", true) && !v.equals("undefined", true)) {
+                    return v
+                }
+            }
+            return null
+        }
+        pickName(root)
+            ?: pickName(root["data"] as? JsonObject)
+            ?: pickName(root["response"] as? JsonObject)
+            ?: "Verified Customer"
+    }
+
+    private fun extractCleanErrorFromJson(root: JsonObject?, rawBody: String): String? {
+        fun cleanCandidate(v: String?): String? {
+            val s = v?.replace(Regex("\\bundefined\\b", RegexOption.IGNORE_CASE), "")?.trim().orEmpty()
+            if (s.isBlank() || s.equals("null", true) || s.equals("false", true)) return null
+            return s
+        }
+        if (root != null) {
+            val errorEl = root["error"]
+            when (errorEl) {
+                is JsonPrimitive -> cleanCandidate(errorEl.contentOrNull)?.let { return it }
+                is JsonObject -> cleanCandidate(extractErrorMessage(errorEl.toString()))?.let { return it }
+                else -> Unit
+            }
+            for (k in listOf("message", "msg", "description", "response_description", "reason", "detail", "details")) {
+                val prim = root[k] as? JsonPrimitive ?: continue
+                cleanCandidate(prim.contentOrNull)?.let { return it }
+            }
+            for (k in listOf("data", "response", "result")) {
+                val nested = root[k] as? JsonObject ?: continue
+                extractCleanErrorFromJson(nested, "")?.let { return it }
+            }
+        }
+        return cleanCandidate(extractErrorMessage(rawBody))
     }
 
     private fun detectVtuPurchaseFailure(rawBody: String, statusCode: Int, isHttpOk: Boolean): String? {
@@ -1129,9 +1208,13 @@ object SupabaseService {
         )
 
         fun formatPurchaseFailure(rawReason: String?): String {
-            val cleaned = sanitizeServerMessage(rawReason)?.trim().orEmpty()
+            val cleaned = sanitizeServerMessage(rawReason)
+                ?.replace(Regex("\\bundefined\\b", RegexOption.IGNORE_CASE), "")
+                ?.trim()
+                .orEmpty()
             val lower = cleaned.lowercase()
             if (cleaned.isBlank() ||
+                cleaned.equals("null", true) ||
                 providerBalanceKeywords.any { lower.contains(it) } ||
                 lower.contains("gsubz") ||
                 lower.contains("provider") ||
@@ -1148,11 +1231,11 @@ object SupabaseService {
 
             val successFlag = obj["success"] as? JsonPrimitive
             if (successFlag != null && successFlag.booleanOrNull == false) {
-                return extractErrorMessage(obj.toString()) ?: "failed"
+                return extractCleanErrorFromJson(obj, obj.toString()) ?: "failed"
             }
             val okFlag = obj["ok"] as? JsonPrimitive
             if (okFlag != null && okFlag.booleanOrNull == false) {
-                return extractErrorMessage(obj.toString()) ?: "failed"
+                return extractCleanErrorFromJson(obj, obj.toString()) ?: "failed"
             }
 
             val statusEl = obj["status"]
@@ -1164,7 +1247,7 @@ object SupabaseService {
                     statusStr.contains("unsuccessful") ||
                     statusStr.contains("error")
                 ) {
-                    return extractErrorMessage(obj.toString()) ?: statusStr
+                    return extractCleanErrorFromJson(obj, obj.toString()) ?: statusStr
                 }
             }
 
@@ -1173,7 +1256,7 @@ object SupabaseService {
                 val numCode = codeEl.contentOrNull?.trim()?.toIntOrNull()
                 val codeStr = codeEl.contentOrNull?.trim()?.lowercase().orEmpty()
                 if ((numCode != null && numCode >= 400) || codeStr in failureStatusTokens) {
-                    return extractErrorMessage(obj.toString()) ?: codeStr
+                    return extractCleanErrorFromJson(obj, obj.toString()) ?: codeStr
                 }
             }
 
@@ -1183,13 +1266,13 @@ object SupabaseService {
                     val content = errorEl.contentOrNull?.trim().orEmpty()
                     val lower = content.lowercase()
                     if (errorEl.booleanOrNull == true ||
-                        (content.isNotBlank() && lower != "null" && lower != "false" && lower != "none" && lower != "0")
+                        (content.isNotBlank() && lower != "null" && lower != "false" && lower != "none" && lower != "0" && lower != "undefined")
                     ) {
                         return content
                     }
                 }
                 is JsonObject -> if (errorEl.isNotEmpty()) {
-                    return extractErrorMessage(errorEl.toString()) ?: "error"
+                    return extractCleanErrorFromJson(errorEl, errorEl.toString()) ?: "error"
                 }
                 else -> Unit
             }
@@ -1229,24 +1312,24 @@ object SupabaseService {
                 Log.w(TAG, "RLS/permission error on Gsubz-VTU-Services (HTTP $statusCode): ${extractErrorMessage(rawBody) ?: rawBody.take(200)}")
                 return "Purchase failed. Please try again later."
             }
-            val parsedReason = extractErrorMessage(rawBody)
+            val parsedReason = extractCleanErrorFromJson(parseJsonObject(rawBody), rawBody)
                 ?: parseJsonObject(rawBody)?.let { inspectObject(it, 0) }
                 ?: if (providerBalanceKeywords.any { lowerRaw.contains(it) }) "insufficient" else null
             return formatPurchaseFailure(parsedReason)
         }
 
         val root = parseJsonObject(rawBody)
-        if (root != null) {
-            val detected = inspectObject(root, 0)
-            if (detected != null) {
-                return formatPurchaseFailure(detected)
-            }
-        } else if (providerBalanceKeywords.any { lowerRaw.contains(it) } ||
-            lowerRaw.contains("transaction failed") ||
-            lowerRaw.contains("order failed") ||
-            lowerRaw.contains("purchase failed")
-        ) {
+        if (root == null) {
             return "Purchase failed. Please try again later."
+        }
+        val detected = inspectObject(root, 0)
+        if (detected != null) {
+            return formatPurchaseFailure(detected)
+        }
+        val topSuccess = (root["success"] as? JsonPrimitive)?.booleanOrNull
+        if (topSuccess != true) {
+            val errReason = extractCleanErrorFromJson(root, rawBody)
+            return formatPurchaseFailure(errReason)
         }
         return null
     }

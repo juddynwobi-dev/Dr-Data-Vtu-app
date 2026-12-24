@@ -59,6 +59,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,6 +87,7 @@ import com.example.ui.components.ProviderBadge
 import com.example.ui.components.buildDataPlanTitle
 import com.example.ui.state.DrDataUiState
 import com.example.ui.theme.StatusSuccess
+import kotlinx.coroutines.launch
 
 @Composable
 fun SubScreenHeader(
@@ -1045,6 +1047,8 @@ fun BillsScreen(
     onBack: () -> Unit,
     onRefreshPrices: () -> Unit,
     verifyPin: (String) -> Boolean,
+    onVerifyMeter: suspend (disco: String, serviceId: String?, meterNumber: String) -> Result<String>,
+    onVerifySmartcard: suspend (provider: String, smartcard: String) -> Result<String>,
     onPayElectricity: (disco: String, serviceId: String?, meter: String, meterType: String, amount: Double, customerName: String, cashbackRate: Double) -> Unit,
     onPayCable: (CablePlan, smartcard: String, customerName: String) -> Unit,
     onPayEducation: (ExamProduct, qty: Int, profileCode: String) -> Unit
@@ -1086,8 +1090,8 @@ fun BillsScreen(
             }
         }
         when (activeTab) {
-            0 -> ElectricityTabContent(state, onRefreshPrices, verifyPin, onPayElectricity)
-            1 -> CableTvTabContent(state, onRefreshPrices, verifyPin, onPayCable)
+            0 -> ElectricityTabContent(state, onRefreshPrices, verifyPin, onVerifyMeter, onPayElectricity)
+            1 -> CableTvTabContent(state, onRefreshPrices, verifyPin, onVerifySmartcard, onPayCable)
             else -> EducationTabContent(state, onRefreshPrices, verifyPin, onPayEducation)
         }
     }
@@ -1098,13 +1102,17 @@ private fun ElectricityTabContent(
     state: DrDataUiState,
     onRefreshPrices: () -> Unit,
     verifyPin: (String) -> Boolean,
+    onVerifyMeter: suspend (disco: String, serviceId: String?, meterNumber: String) -> Result<String>,
     onPay: (String, String?, String, String, Double, String, Double) -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     var selectedDisco by remember { mutableStateOf("IKEDC") }
     var meterType by remember { mutableStateOf("Prepaid") }
     var meterNumber by remember { mutableStateOf("") }
     var amountText by remember { mutableStateOf("2000") }
     var verifiedName by remember { mutableStateOf<String?>(null) }
+    var verifyError by remember { mutableStateOf<String?>(null) }
+    var isVerifying by remember { mutableStateOf(false) }
     var showPin by remember { mutableStateOf(false) }
 
     val amount = amountText.toDoubleOrNull() ?: 0.0
@@ -1187,14 +1195,33 @@ private fun ElectricityTabContent(
             Spacer(Modifier.height(6.dp))
             OutlinedButton(
                 onClick = {
-                    if (meterNumber.length >= 6) {
-                        verifiedName = "$selectedDisco $meterType Customer (${meterNumber.takeLast(4)})"
+                    if (meterNumber.length >= 6 && !isVerifying) {
+                        isVerifying = true
+                        verifyError = null
+                        verifiedName = null
+                        scope.launch {
+                            onVerifyMeter(selectedDisco, liveRate?.serviceId, meterNumber)
+                                .onSuccess { name -> verifiedName = name }
+                                .onFailure { err ->
+                                    verifyError = err.message?.replace(Regex("\\bundefined\\b", RegexOption.IGNORE_CASE), "")
+                                        ?.trim()
+                                        ?.ifBlank { "Purchase failed. Please try again later." }
+                                        ?: "Purchase failed. Please try again later."
+                                }
+                            isVerifying = false
+                        }
                     }
                 },
-                enabled = meterNumber.length >= 6,
+                enabled = meterNumber.length >= 6 && !isVerifying,
                 modifier = Modifier.testTag("validate_meter_btn")
             ) {
-                Text("Validate Meter")
+                if (isVerifying) {
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Validating...")
+                } else {
+                    Text("Validate Meter")
+                }
             }
             verifiedName?.let {
                 Spacer(Modifier.height(6.dp))
@@ -1203,6 +1230,10 @@ private fun ElectricityTabContent(
                     Spacer(Modifier.width(6.dp))
                     Text(it, style = MaterialTheme.typography.bodySmall, color = StatusSuccess, fontWeight = FontWeight.SemiBold)
                 }
+            }
+            verifyError?.let {
+                Spacer(Modifier.height(6.dp))
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
         }
 
@@ -1284,11 +1315,15 @@ private fun CableTvTabContent(
     state: DrDataUiState,
     onRefreshPrices: () -> Unit,
     verifyPin: (String) -> Boolean,
+    onVerifySmartcard: suspend (provider: String, smartcard: String) -> Result<String>,
     onPay: (CablePlan, String, String) -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     var selectedProvider by remember { mutableStateOf("DStv") }
     var smartcard by remember { mutableStateOf("") }
     var verifiedName by remember { mutableStateOf<String?>(null) }
+    var verifyError by remember { mutableStateOf<String?>(null) }
+    var isVerifying by remember { mutableStateOf(false) }
     var pendingPlan by remember { mutableStateOf<CablePlan?>(null) }
 
     val plans = remember(state.cablePlans, selectedProvider) {
@@ -1361,18 +1396,41 @@ private fun CableTvTabContent(
             Spacer(Modifier.height(6.dp))
             OutlinedButton(
                 onClick = {
-                    if (smartcard.length >= 6) {
-                        verifiedName = "$selectedProvider Subscriber (${smartcard.takeLast(4)})"
+                    if (smartcard.length >= 6 && !isVerifying) {
+                        isVerifying = true
+                        verifyError = null
+                        verifiedName = null
+                        scope.launch {
+                            onVerifySmartcard(selectedProvider, smartcard)
+                                .onSuccess { name -> verifiedName = name }
+                                .onFailure { err ->
+                                    verifyError = err.message?.replace(Regex("\\bundefined\\b", RegexOption.IGNORE_CASE), "")
+                                        ?.trim()
+                                        ?.ifBlank { "Purchase failed. Please try again later." }
+                                        ?: "Purchase failed. Please try again later."
+                                }
+                            isVerifying = false
+                        }
                     }
                 },
-                enabled = smartcard.length >= 6,
+                enabled = smartcard.length >= 6 && !isVerifying,
                 modifier = Modifier.testTag("validate_smartcard_btn")
             ) {
-                Text("Validate Smartcard")
+                if (isVerifying) {
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Validating...")
+                } else {
+                    Text("Validate Smartcard")
+                }
             }
             verifiedName?.let {
                 Spacer(Modifier.height(6.dp))
                 Text(it, style = MaterialTheme.typography.bodySmall, color = StatusSuccess, fontWeight = FontWeight.SemiBold)
+            }
+            verifyError?.let {
+                Spacer(Modifier.height(6.dp))
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
         }
 

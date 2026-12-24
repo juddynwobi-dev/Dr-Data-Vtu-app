@@ -292,6 +292,8 @@ private fun DrDataRoot(viewModel: DrDataViewModel) {
                                     onBack = { navController.popBackStack() },
                                     onRefreshPrices = { viewModel.syncLivePrices(silent = false) },
                                     verifyPin = viewModel::verifyPin,
+                                    onVerifyMeter = viewModel::verifyMeter,
+                                    onVerifySmartcard = viewModel::verifySmartcard,
                                     onPayElectricity = { disco, serviceId, meter, meterType, amount, customerName, cashbackRate ->
                                         viewModel.executePurchase(
                                             serviceType = "ELECTRICITY",
@@ -300,6 +302,7 @@ private fun DrDataRoot(viewModel: DrDataViewModel) {
                                             amount = amount,
                                             title = "$disco $meterType",
                                             serviceId = serviceId,
+                                            meterType = meterType,
                                             customerName = customerName,
                                             cashbackRate = cashbackRate
                                         )

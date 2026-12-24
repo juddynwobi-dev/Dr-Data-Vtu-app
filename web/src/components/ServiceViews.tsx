@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { gw, OFFLINE_MESSAGE, type GatewayUser } from '../lib/gateway';
+import { gw, OFFLINE_MESSAGE, verifyVtuCustomer, type GatewayUser } from '../lib/gateway';
 import {
   ArrowLeft,
   Building2,
@@ -54,6 +54,7 @@ interface PurchasePayload {
   serviceId?: string;
   plan?: string;
   quantity?: number;
+  meterType?: string;
   cashbackRate?: number;
   customerName?: string;
 }
@@ -663,10 +664,14 @@ export const BillsView: React.FC<{
   const [meterType, setMeterType] = useState<'Prepaid' | 'Postpaid'>('Prepaid');
   const [elecAmount, setElecAmount] = useState('2000');
   const [validatedMeterName, setValidatedMeterName] = useState<string | null>(null);
+  const [meterVerifyError, setMeterVerifyError] = useState<string | null>(null);
+  const [isVerifyingMeter, setIsVerifyingMeter] = useState(false);
 
   const [cableProv, setCableProv] = useState('DStv');
   const [smartcard, setSmartcard] = useState('');
   const [validatedCableName, setValidatedCableName] = useState<string | null>(null);
+  const [cableVerifyError, setCableVerifyError] = useState<string | null>(null);
+  const [isVerifyingCable, setIsVerifyingCable] = useState(false);
 
   const [selectedExamId, setSelectedExamId] = useState<string | null>(null);
   const [examQty, setExamQty] = useState(1);
@@ -759,13 +764,42 @@ export const BillsView: React.FC<{
               className="flex-1 rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-4 py-2.5 text-sm font-mono"
             />
             <button
-              onClick={() => meter.length >= 6 && setValidatedMeterName(`${disco} ${meterType} Customer (${meter.slice(-4)})`)}
-              className="rounded-xl border border-brand text-brand px-4 py-2.5 text-xs font-semibold"
+              type="button"
+              disabled={meter.length < 6 || isVerifyingMeter}
+              onClick={async () => {
+                if (meter.length < 6 || isVerifyingMeter) return;
+                setIsVerifyingMeter(true);
+                setMeterVerifyError(null);
+                setValidatedMeterName(null);
+                const rawDisco = (liveElecRate?.serviceId || disco).trim().toLowerCase();
+                const discoMap: Record<string, string> = {
+                  ikedc: 'ikeja-electric',
+                  ekedc: 'eko-electric',
+                  aedc: 'abuja-electric',
+                  ibedc: 'ibadan-electric',
+                  eedc: 'enugu-electric',
+                  phed: 'portharcourt-electric',
+                  kedco: 'kano-electric',
+                  kaedco: 'kaduna-electric',
+                  jed: 'jos-electric',
+                  bedc: 'benin-electric',
+                };
+                const sid = rawDisco.includes('-electric') ? rawDisco : discoMap[rawDisco] ?? rawDisco;
+                const res = await verifyVtuCustomer('electricity_verify', sid, meter);
+                setIsVerifyingMeter(false);
+                if (res.ok && res.customerName) {
+                  setValidatedMeterName(res.customerName);
+                } else {
+                  setMeterVerifyError(res.error ?? 'Purchase failed. Please try again later.');
+                }
+              }}
+              className="rounded-xl border border-brand text-brand px-4 py-2.5 text-xs font-semibold disabled:opacity-50"
             >
-              Validate
+              {isVerifyingMeter ? 'Validating...' : 'Validate'}
             </button>
           </div>
           {validatedMeterName && <p className="text-xs font-semibold text-blue-600 dark:text-blue-400">{validatedMeterName}</p>}
+          {meterVerifyError && <p className="text-xs font-medium text-red-600 dark:text-red-400">{meterVerifyError}</p>}
           <input
             type="number"
             min={500}
@@ -791,6 +825,7 @@ export const BillsView: React.FC<{
                 serviceType: 'ELECTRICITY',
                 provider: disco,
                 serviceId: liveElecRate?.serviceId || disco.toLowerCase(),
+                meterType: meterType.toLowerCase(),
                 recipient: meter,
                 amount: elecNumeric,
                 cashbackRate: elecCashbackRate,
@@ -829,13 +864,28 @@ export const BillsView: React.FC<{
               className="flex-1 rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-4 py-2.5 text-sm font-mono"
             />
             <button
-              onClick={() => smartcard.length >= 6 && setValidatedCableName(`${cableProv} Subscriber (${smartcard.slice(-4)})`)}
-              className="rounded-xl border border-brand text-brand px-4 py-2.5 text-xs font-semibold"
+              type="button"
+              disabled={smartcard.length < 6 || isVerifyingCable}
+              onClick={async () => {
+                if (smartcard.length < 6 || isVerifyingCable) return;
+                setIsVerifyingCable(true);
+                setCableVerifyError(null);
+                setValidatedCableName(null);
+                const res = await verifyVtuCustomer('cable_verify', cableProv.toLowerCase(), smartcard);
+                setIsVerifyingCable(false);
+                if (res.ok && res.customerName) {
+                  setValidatedCableName(res.customerName);
+                } else {
+                  setCableVerifyError(res.error ?? 'Purchase failed. Please try again later.');
+                }
+              }}
+              className="rounded-xl border border-brand text-brand px-4 py-2.5 text-xs font-semibold disabled:opacity-50"
             >
-              Validate
+              {isVerifyingCable ? 'Validating...' : 'Validate'}
             </button>
           </div>
           {validatedCableName && <p className="text-xs font-semibold text-blue-600 dark:text-blue-400">{validatedCableName}</p>}
+          {cableVerifyError && <p className="text-xs font-medium text-red-600 dark:text-red-400">{cableVerifyError}</p>}
           {isLoadingPrices && cablePlans.length === 0 ? (
             <PriceLoadingCard label={`Loading live ${cableProv} bouquets...`} />
           ) : priceError ? (

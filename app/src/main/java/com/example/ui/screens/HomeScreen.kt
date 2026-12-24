@@ -4,6 +4,10 @@ import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -24,6 +28,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -104,6 +109,7 @@ import com.example.data.local.TransactionEntity
 import com.example.ui.components.ProviderBadge
 import com.example.ui.components.copyText
 import com.example.ui.state.DrDataUiState
+import com.example.ui.state.DrDataViewModel
 import com.example.ui.theme.AccentCyan
 import com.example.ui.theme.AccentGold
 import com.example.ui.theme.AccentPurple
@@ -121,7 +127,7 @@ import kotlinx.coroutines.launch
 fun HomeDashboardScreen(
     state: DrDataUiState,
     onToggleBalance: () -> Unit,
-    onRefreshWallet: suspend () -> Boolean,
+    onRefreshWallet: suspend () -> DrDataViewModel.WalletRefreshResult,
     onDismissBanner: () -> Unit,
     onOpenFundSheet: () -> Unit,
     onDismissFundSheet: () -> Unit,
@@ -147,11 +153,19 @@ fun HomeDashboardScreen(
     var showCreatePermDialog by remember { mutableStateOf(false) }
     var ninInput by remember { mutableStateOf("") }
     var isRefreshingWallet by remember { mutableStateOf(false) }
-    var walletRefreshError by remember { mutableStateOf<String?>(null) }
+    var refreshToast by remember { mutableStateOf<Pair<Long, String>?>(null) }
     val firstName = profile?.fullName?.trim()?.substringBefore(" ")?.ifBlank { "there" } ?: "there"
     val initials = (profile?.fullName?.trim()?.split(Regex("\\s+"))?.take(2)?.mapNotNull { it.firstOrNull()?.uppercaseChar() }?.joinToString("")?.ifBlank { "DD" } ?: "DD")
     var avatarLoadFailed by remember(profile?.avatarUrl) { mutableStateOf(false) }
 
+    LaunchedEffect(refreshToast?.first) {
+        if (refreshToast != null) {
+            delay(2800L)
+            refreshToast = null
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -388,16 +402,6 @@ fun HomeDashboardScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            walletRefreshError?.let { errMsg ->
-                                Text(
-                                    text = errMsg,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFFFEE2E2),
-                                    modifier = Modifier
-                                        .padding(top = 4.dp)
-                                        .testTag("wallet_refresh_error")
-                                )
-                            }
                         }
                         val refreshRotation = if (isRefreshingWallet) {
                             val infiniteTransition = rememberInfiniteTransition(label = "wallet_refresh_spin")
@@ -434,18 +438,24 @@ fun HomeDashboardScreen(
                                 onClick = {
                                     if (isRefreshingWallet) return@IconButton
                                     isRefreshingWallet = true
-                                    walletRefreshError = null
                                     scope.launch {
                                         val startMs = SystemClock.elapsedRealtime()
-                                        val ok = runCatching { onRefreshWallet() }.getOrDefault(false)
+                                        val outcome = runCatching { onRefreshWallet() }
+                                            .getOrDefault(DrDataViewModel.WalletRefreshResult.Failed)
                                         val elapsed = SystemClock.elapsedRealtime() - startMs
                                         if (elapsed < 600L) {
                                             delay(600L - elapsed)
                                         }
                                         isRefreshingWallet = false
-                                        if (!ok) {
-                                            walletRefreshError = "Couldn't refresh. Check your connection and try again."
+                                        val message = when (outcome) {
+                                            is DrDataViewModel.WalletRefreshResult.Success ->
+                                                "Balance refreshed: ${PhoneUtils.formatNaira(outcome.walletBalance)}"
+                                            DrDataViewModel.WalletRefreshResult.Offline ->
+                                                "No network connection. Please turn your data on and try again."
+                                            DrDataViewModel.WalletRefreshResult.Failed ->
+                                                "Couldn't refresh. Check your connection and try again."
                                         }
+                                        refreshToast = SystemClock.elapsedRealtime() to message
                                     }
                                 },
                                 enabled = !isRefreshingWallet,
@@ -837,6 +847,47 @@ fun HomeDashboardScreen(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
             )
         }
+    }
+
+    AnimatedVisibility(
+        visible = refreshToast != null,
+        enter = fadeIn() + slideInVertically { it / 2 },
+        exit = fadeOut() + slideOutVertically { it / 2 },
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .navigationBarsPadding()
+            .padding(start = 20.dp, end = 20.dp, bottom = 96.dp)
+    ) {
+        refreshToast?.let { (_, msg) ->
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = Color(0xEB1B2228),
+                shadowElevation = 10.dp,
+                modifier = Modifier.testTag("wallet_refresh_toast")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Image(
+                        painter = painterResource(R.drawable.dr_data_launcher_icon),
+                        contentDescription = "Dr Data Logo",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                    )
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        }
+    }
     }
 
     if (state.showFundSheet) {

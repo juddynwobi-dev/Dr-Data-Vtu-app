@@ -17,8 +17,8 @@ android {
     applicationId = "com.drdata.app"
     minSdk = 24
     targetSdk = 37
-    versionCode = 15
-    versionName = "14.0.0"
+    versionCode = 16
+    versionName = "15.0.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

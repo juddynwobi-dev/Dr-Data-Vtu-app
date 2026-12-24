@@ -875,16 +875,32 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    sealed class WalletRefreshResult {
+        data class Success(val walletBalance: Double) : WalletRefreshResult()
+        data object Offline : WalletRefreshResult()
+        data object Failed : WalletRefreshResult()
+    }
+
     /**
      * Fetches the authenticated user's latest wallet_balance, cashback_balance, and
      * transaction_history directly from public.users without writing them to local storage or Room cache.
      */
-    suspend fun refreshWalletBalanceOnly(): Boolean {
-        val uid = _uiState.value.profile?.id ?: return false
-        if (!SupabaseService.isLiveConfigured) return true
-        if (!NetworkUtils.isOnline(getApplication())) return false
+    suspend fun refreshWalletBalanceOnly(): WalletRefreshResult {
+        val uid = _uiState.value.profile?.id ?: return WalletRefreshResult.Failed
+        if (!SupabaseService.isLiveConfigured) {
+            return WalletRefreshResult.Success(_uiState.value.profile?.walletBalance ?: 0.0)
+        }
+        if (!NetworkUtils.isOnline(getApplication())) return WalletRefreshResult.Offline
         val result = SupabaseService.fetchMyUserRow(uid)
-        val remoteUser = result.getOrNull() ?: return false
+        val err = result.exceptionOrNull()
+        if (err != null) {
+            return if (NetworkUtils.isNetworkException(err)) {
+                WalletRefreshResult.Offline
+            } else {
+                WalletRefreshResult.Failed
+            }
+        }
+        val remoteUser = result.getOrNull() ?: return WalletRefreshResult.Failed
         _uiState.update { current ->
             val updatedProfile = current.profile?.copy(
                 walletBalance = remoteUser.walletBalance,
@@ -898,7 +914,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 isLoadingHistory = false
             )
         }
-        return true
+        return WalletRefreshResult.Success(remoteUser.walletBalance)
     }
 
     fun sendPasswordReset(email: String) {
@@ -1350,6 +1366,61 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun normalizeVtuNetwork(raw: String): String = when (raw.trim().lowercase()) {
+        "mtn" -> "mtn"
+        "airtel" -> "airtel"
+        "glo" -> "glo"
+        "9mobile", "etisalat" -> "9mobile"
+        else -> raw.trim().lowercase()
+    }
+
+    private fun normalizeDiscoServiceId(raw: String): String {
+        val clean = raw.trim().lowercase()
+        if (clean.contains("-electric")) return clean
+        return when (clean) {
+            "ikedc", "ikeja" -> "ikeja-electric"
+            "ekedc", "eko" -> "eko-electric"
+            "aedc", "abuja" -> "abuja-electric"
+            "ibedc", "ibadan" -> "ibadan-electric"
+            "eedc", "enugu" -> "enugu-electric"
+            "phed", "port harcourt", "portharcourt" -> "portharcourt-electric"
+            "kedco", "kano" -> "kano-electric"
+            "kaedco", "kaduna" -> "kaduna-electric"
+            "jed", "jos" -> "jos-electric"
+            "bedc", "benin" -> "benin-electric"
+            else -> clean
+        }
+    }
+
+    suspend fun verifyMeter(disco: String, serviceId: String?, meterNumber: String): Result<String> {
+        if (!SupabaseService.isLiveConfigured) {
+            return Result.success("$disco Customer (${meterNumber.takeLast(4)})")
+        }
+        if (!NetworkUtils.isOnline(getApplication())) {
+            return Result.failure(IllegalStateException(NetworkUtils.OFFLINE_MESSAGE))
+        }
+        val sid = normalizeDiscoServiceId(serviceId?.takeIf { it.isNotBlank() } ?: disco)
+        return SupabaseService.verifyVtuCustomer(
+            service = "electricity_verify",
+            serviceId = sid,
+            customerId = meterNumber
+        )
+    }
+
+    suspend fun verifySmartcard(provider: String, smartcard: String): Result<String> {
+        if (!SupabaseService.isLiveConfigured) {
+            return Result.success("$provider Subscriber (${smartcard.takeLast(4)})")
+        }
+        if (!NetworkUtils.isOnline(getApplication())) {
+            return Result.failure(IllegalStateException(NetworkUtils.OFFLINE_MESSAGE))
+        }
+        return SupabaseService.verifyVtuCustomer(
+            service = "cable_verify",
+            serviceId = provider.trim().lowercase(),
+            customerId = smartcard
+        )
+    }
+
     fun executePurchase(
         serviceType: String,
         provider: String,
@@ -1359,13 +1430,25 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
         serviceId: String? = null,
         planCode: String? = null,
         quantity: Int? = null,
+        meterType: String? = null,
         customerName: String? = null,
         cashbackRate: Double = 0.0,
         onComplete: () -> Unit = {}
     ) {
         val profile = _uiState.value.profile ?: return
         val normalizedType = serviceType.lowercase()
-        val isVariableAmount = normalizedType == "airtime" || normalizedType == "electricity"
+        val mappedService = when (normalizedType) {
+            "airtime" -> "airtime"
+            "data" -> "data"
+            "cable", "cable_tv" -> "cable"
+            "electricity" -> "electricity"
+            "education", "exam_pin" -> "exam_pin"
+            else -> ""
+        }
+        if (mappedService.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Something went wrong, please try again") }
+            return
+        }
         if (amount <= 0.0) {
             _uiState.update { it.copy(errorMessage = "Enter a valid amount.") }
             return
@@ -1402,29 +1485,75 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
 
             if (SupabaseService.isLiveConfigured) {
                 val payload = buildJsonObject {
-                    put("service_type", if (normalizedType == "cable_tv") "cable" else normalizedType)
-                    if (!serviceId.isNullOrBlank()) put("service_id", serviceId)
-                    if (!planCode.isNullOrBlank()) put("plan", planCode)
-                    put("provider", provider)
-                    put("recipient", recipient)
-                    // Fixed-price plans are priced strictly on the server from vtu_prices; only send amount for variable services.
-                    if (isVariableAmount) {
-                        put("amount", amount)
+                    put("service", mappedService)
+                    when (mappedService) {
+                        "airtime" -> {
+                            put("network", normalizeVtuNetwork(provider))
+                            put("phone", recipient.trim())
+                            if (amount % 1.0 == 0.0) put("amount", amount.toLong()) else put("amount", amount)
+                        }
+                        "data" -> {
+                            val cleanSid = serviceId?.trim()?.lowercase().orEmpty()
+                            if (cleanSid.isNotBlank()) {
+                                put("service_id", cleanSid)
+                            } else {
+                                put("network", normalizeVtuNetwork(provider))
+                            }
+                            put("plan_id", planCode?.trim().orEmpty())
+                            put("phone", recipient.trim())
+                        }
+                        "cable" -> {
+                            val cleanSid = serviceId?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+                                ?: provider.trim().lowercase()
+                            put("service_id", cleanSid)
+                            put("plan_id", planCode?.trim().orEmpty())
+                            put("customer_id", recipient.trim())
+                        }
+                        "electricity" -> {
+                            val cleanSid = normalizeDiscoServiceId(serviceId?.takeIf { it.isNotBlank() } ?: provider)
+                            val cleanMeterType = meterType?.trim()?.lowercase()
+                                ?.takeIf { it == "prepaid" || it == "postpaid" }
+                                ?: "prepaid"
+                            put("service_id", cleanSid)
+                            put("customer_id", recipient.trim())
+                            put("meter_type", cleanMeterType)
+                            if (amount % 1.0 == 0.0) put("amount", amount.toLong()) else put("amount", amount)
+                        }
+                        "exam_pin" -> {
+                            val cleanSid = serviceId?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+                                ?: provider.trim().lowercase()
+                            val cleanPhone = if (recipient.all(Char::isDigit) && recipient.length >= 10) {
+                                recipient.trim()
+                            } else {
+                                profile.phone.trim().ifBlank { recipient.trim() }
+                            }
+                            put("service_id", cleanSid)
+                            put("quantity", (quantity ?: 1).coerceAtLeast(1))
+                            put("phone", cleanPhone)
+                        }
                     }
-                    if (quantity != null && quantity > 0) {
-                        put("quantity", quantity)
+                    put("client_reference", reference)
+                }
+                val serviceCheck = (payload["service"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim().orEmpty()
+                if (serviceCheck.isBlank()) {
+                    _uiState.update {
+                        it.copy(isLoading = false, errorMessage = "Something went wrong, please try again")
                     }
-                    put("reference", reference)
+                    return@launch
                 }
                 val edgeResult = SupabaseService.invokeVtuEdgeFunction(payload)
                 if (edgeResult.isFailure) {
                     val failureMsg = friendlyFailure(
                         edgeResult.exceptionOrNull(),
                         "Purchase failed. Please try again later."
-                    ).let { msg ->
-                        if (NetworkUtils.isNetworkException(edgeResult.exceptionOrNull())) msg
-                        else if (msg.lowercase().startsWith("purchase failed")) msg
-                        else "Purchase failed. Please try again later."
+                    ).replace(Regex("\\bundefined\\b", RegexOption.IGNORE_CASE), "").trim().let { msg ->
+                        when {
+                            msg.isBlank() -> "Purchase failed. Please try again later."
+                            NetworkUtils.isNetworkException(edgeResult.exceptionOrNull()) -> msg
+                            msg.lowercase().startsWith("purchase failed") -> msg
+                            msg.equals("Something went wrong, please try again", true) -> msg
+                            else -> "Purchase failed: $msg"
+                        }
                     }
                     val failedTx = TransactionEntity(
                         id = UUID.randomUUID().toString(),
