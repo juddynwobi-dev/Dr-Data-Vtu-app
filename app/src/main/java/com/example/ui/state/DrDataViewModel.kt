@@ -29,6 +29,7 @@ import com.example.data.local.TransactionEntity
 import com.example.data.local.UserProfileEntity
 import com.example.data.remote.AuthSessionPayload
 import com.example.data.remote.AuthUserPayload
+import com.example.data.remote.GatewayException
 import com.example.data.remote.SupabaseService
 import com.example.data.remote.TokenStore
 import kotlinx.coroutines.CompletableDeferred
@@ -255,8 +256,10 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
         pendingSignInEmail = ""
         pendingSignInName = ""
         pendingSignInPhone = ""
+        val staleEmailChangeToken = authEmailChangeToken
         authEmailChangeToken = null
         authEmailChangeOldEmail = ""
+        signOutTempEmailChangeSession(staleEmailChangeToken)
         dbJobs.forEach { it.cancel() }
         dbJobs = emptyList()
         DrDataDatabase.closeCurrent()
@@ -336,18 +339,32 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             pendingSignInPhone = ""
         }
         if (mode != AuthMode.CHANGE_EMAIL_OTP) {
+            val staleToken = authEmailChangeToken
             authEmailChangeToken = null
             authEmailChangeOldEmail = ""
+            signOutTempEmailChangeSession(staleToken)
         }
         _uiState.update {
             it.copy(
                 authMode = mode,
+                pendingNewEmail = if (mode == AuthMode.CHANGE_EMAIL || mode == AuthMode.CHANGE_EMAIL_OTP) it.pendingNewEmail else "",
+                emailChangeRequiresBoth = if (mode == AuthMode.CHANGE_EMAIL_OTP) it.emailChangeRequiresBoth else false,
+                emailChangeOldVerified = if (mode == AuthMode.CHANGE_EMAIL_OTP) it.emailChangeOldVerified else false,
+                emailChangeNewVerified = if (mode == AuthMode.CHANGE_EMAIL_OTP) it.emailChangeNewVerified else false,
                 errorMessage = null,
                 authEmailError = null,
                 infoMessage = null,
                 emailChangeError = null,
                 emailChangeInfo = null
             )
+        }
+    }
+
+    private fun signOutTempEmailChangeSession(token: String?) {
+        val clean = token?.trim().orEmpty()
+        if (clean.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { SupabaseService.signOutLocal(clean) }
         }
     }
 
@@ -2261,10 +2278,21 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             }
             val signInRes = SupabaseService.signIn(cleanOld, password)
             if (signInRes.isFailure) {
+                val err = signInRes.exceptionOrNull()
+                val raw = err?.message.orEmpty()
+                val lower = raw.lowercase()
+                val status = (err as? GatewayException)?.statusCode
+                val msg = when {
+                    NetworkUtils.isNetworkException(err) -> NetworkUtils.OFFLINE_MESSAGE
+                    status == 429 || lower.contains("rate") -> "Too many attempts. Please wait a moment and try again."
+                    status in listOf(400, 401) || lower.contains("invalid") || lower.contains("credential") || lower.contains("password") ->
+                        "Current email or password is incorrect."
+                    else -> friendlyFailure(err, "Current email or password is incorrect.")
+                }
                 _uiState.update {
                     it.copy(
                         isLoading = false,
-                        errorMessage = friendlyFailure(signInRes.exceptionOrNull(), "Current email or password is incorrect.")
+                        errorMessage = msg
                     )
                 }
                 return@launch
@@ -2275,37 +2303,49 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 return@launch
             }
             SupabaseService.requestEmailChange(cleanNew, bearerTokenOverride = tempToken)
-                .onSuccess { respUser ->
+                .onSuccess {
+                    // Replace and sign out any earlier temp session before storing the new in-memory one.
+                    val previousToken = authEmailChangeToken
+                    if (!previousToken.isNullOrBlank() && previousToken != tempToken) {
+                        signOutTempEmailChangeSession(previousToken)
+                    }
                     authEmailChangeToken = tempToken
                     authEmailChangeOldEmail = cleanOld
-                    val msg = respUser?.emailChangeMessage.orEmpty().lowercase()
-                    val requiresBoth = msg.contains("both") || msg.contains("each") || msg.contains("two")
                     _uiState.update {
                         it.copy(
                             isLoading = false,
                             authMode = AuthMode.CHANGE_EMAIL_OTP,
                             pendingOtpEmail = cleanOld,
                             pendingNewEmail = cleanNew,
-                            emailChangeRequiresBoth = requiresBoth,
+                            emailChangeRequiresBoth = true,
                             emailChangeOldVerified = false,
                             emailChangeNewVerified = false,
                             otpCountdownNonce = it.otpCountdownNonce + 1,
-                            infoMessage = if (requiresBoth) {
-                                "Enter the codes sent to both $cleanOld and $cleanNew."
-                            } else {
-                                "Enter the verification code sent to $cleanNew."
-                            }
+                            infoMessage = "Enter the verification codes sent to both $cleanOld and $cleanNew."
                         )
                     }
                 }
                 .onFailure { err ->
+                    // Always sign out the temporary session if starting the email change fails.
+                    signOutTempEmailChangeSession(tempToken)
                     val rawMsg = friendlyFailure(err, "Could not start email change.")
                     val lower = rawMsg.lowercase()
-                    val isAlready = lower.contains("already") || lower.contains("registered") || lower.contains("exists")
+                    val status = (err as? GatewayException)?.statusCode
+                    val isAlready = status == 409 ||
+                        lower.contains("already") ||
+                        lower.contains("registered") ||
+                        lower.contains("exists") ||
+                        lower.contains("in use") ||
+                        lower.contains("duplicate") ||
+                        lower.contains("taken")
                     _uiState.update {
                         it.copy(
                             isLoading = false,
-                            errorMessage = if (isAlready) SupabaseService.EMAIL_ALREADY_REGISTERED_MSG else rawMsg
+                            errorMessage = if (isAlready) {
+                                "That email address is already in use. Please enter a different email."
+                            } else {
+                                rawMsg
+                            }
                         )
                     }
                 }
@@ -2319,17 +2359,12 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
         val cleanNew = newEmailCode.filter(Char::isDigit)
         val cleanOld = oldEmailCode.filter(Char::isDigit)
 
-        if (state.emailChangeRequiresBoth) {
-            if (!state.emailChangeOldVerified && cleanOld.length !in 6..10) {
-                _uiState.update { it.copy(errorMessage = "Enter the 6–10 digit code sent to $oldEmail.") }
-                return
-            }
-            if (!state.emailChangeNewVerified && cleanNew.length !in 6..10) {
-                _uiState.update { it.copy(errorMessage = "Enter the 6–10 digit code sent to $newEmail.") }
-                return
-            }
-        } else if (cleanNew.length !in 6..10) {
-            _uiState.update { it.copy(errorMessage = "Enter a 6 to 10 digit code.") }
+        if (!state.emailChangeOldVerified && cleanOld.length !in 6..10) {
+            _uiState.update { it.copy(errorMessage = "Enter the 6–10 digit code sent to $oldEmail.") }
+            return
+        }
+        if (!state.emailChangeNewVerified && cleanNew.length !in 6..10) {
+            _uiState.update { it.copy(errorMessage = "Enter the 6–10 digit code sent to $newEmail.") }
             return
         }
         if (!requireOnline()) return
@@ -2338,13 +2373,15 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             var oldDone = state.emailChangeOldVerified
             var newDone = state.emailChangeNewVerified
 
-            if (state.emailChangeRequiresBoth && !oldDone) {
+            if (!oldDone) {
                 val rOld = SupabaseService.verifyOtp(type = "email_change", email = oldEmail, token = cleanOld)
                 if (rOld.isFailure) {
                     _uiState.update {
                         it.copy(
                             isLoading = false,
-                            errorMessage = "Old email code: ${friendlyFailure(rOld.exceptionOrNull(), "Incorrect or expired code.")}"
+                            emailChangeOldVerified = false,
+                            emailChangeNewVerified = newDone,
+                            errorMessage = "Code for $oldEmail: ${friendlyFailure(rOld.exceptionOrNull(), "That code is incorrect or expired.")}"
                         )
                     }
                     return@launch
@@ -2359,7 +2396,8 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                         it.copy(
                             isLoading = false,
                             emailChangeOldVerified = oldDone,
-                            errorMessage = friendlyFailure(rNew.exceptionOrNull(), "Incorrect or expired code.")
+                            emailChangeNewVerified = false,
+                            errorMessage = "Code for $newEmail: ${friendlyFailure(rNew.exceptionOrNull(), "That code is incorrect or expired.")}"
                         )
                     }
                     return@launch
@@ -2369,45 +2407,88 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
 
             val token = authEmailChangeToken
             val refreshedEmail = if (!token.isNullOrBlank()) {
-                SupabaseService.getCurrentUser(bearerTokenOverride = token).getOrNull()?.email?.ifBlank { null }
+                SupabaseService.getCurrentUser(bearerTokenOverride = token)
+                    .getOrNull()
+                    ?.email
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() }
             } else null
-            val confirmedEmail = refreshedEmail ?: newEmail
+
+            if (refreshedEmail == null || !refreshedEmail.equals(newEmail, ignoreCase = true)) {
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        emailChangeOldVerified = oldDone,
+                        emailChangeNewVerified = newDone,
+                        errorMessage = if (refreshedEmail != null) {
+                            "Email change is not confirmed yet (account still shows $refreshedEmail). Make sure both codes are verified or resend the codes."
+                        } else {
+                            "Could not confirm your updated email yet. Please check your connection and try again."
+                        }
+                    )
+                }
+                return@launch
+            }
+
             authEmailChangeToken = null
             authEmailChangeOldEmail = ""
+            signOutTempEmailChangeSession(token)
 
             _uiState.update {
                 it.copy(
                     isLoading = false,
                     authMode = AuthMode.LOGIN,
-                    pendingOtpEmail = confirmedEmail,
+                    pendingOtpEmail = refreshedEmail,
                     pendingNewEmail = "",
                     emailChangeRequiresBoth = false,
                     emailChangeOldVerified = false,
                     emailChangeNewVerified = false,
-                    infoMessage = "Email updated to $confirmedEmail. Sign in with your new email."
+                    infoMessage = "Email updated to $refreshedEmail. Sign in with your new email."
                 )
             }
         }
     }
 
     fun resendAuthEmailChangeOtp() {
-        val newEmail = _uiState.value.pendingNewEmail
+        val state = _uiState.value
+        val oldEmail = authEmailChangeOldEmail.ifBlank { state.pendingOtpEmail }
+        val newEmail = state.pendingNewEmail
+        val tempToken = authEmailChangeToken
         if (newEmail.isBlank() || !requireOnline()) return
+        if (tempToken.isNullOrBlank()) {
+            _uiState.update {
+                it.copy(errorMessage = "Your temporary session expired. Go back and enter your password again.")
+            }
+            return
+        }
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null, infoMessage = null) }
-            SupabaseService.resendOtp(type = "email_change", email = newEmail)
+            SupabaseService.requestEmailChange(newEmail, bearerTokenOverride = tempToken)
                 .onSuccess {
                     _uiState.update {
                         it.copy(
                             isLoading = false,
+                            emailChangeRequiresBoth = true,
+                            emailChangeOldVerified = false,
+                            emailChangeNewVerified = false,
                             otpCountdownNonce = it.otpCountdownNonce + 1,
-                            infoMessage = "A new confirmation code was sent."
+                            infoMessage = "New verification codes were sent to both $oldEmail and $newEmail."
                         )
                     }
                 }
                 .onFailure { err ->
+                    val rawMsg = friendlyFailure(err, "Could not resend codes.")
+                    val lower = rawMsg.lowercase()
+                    val status = (err as? GatewayException)?.statusCode
+                    val msg = when {
+                        status == 401 -> "Your temporary session expired. Go back and enter your password again."
+                        status == 429 || lower.contains("rate") -> "Too many requests. Please wait a moment before resending codes."
+                        status == 409 || lower.contains("already") || lower.contains("registered") || lower.contains("exists") || lower.contains("in use") ->
+                            "That email address is already in use. Please enter a different email."
+                        else -> rawMsg
+                    }
                     _uiState.update {
-                        it.copy(isLoading = false, errorMessage = friendlyFailure(err, "Could not resend code."))
+                        it.copy(isLoading = false, errorMessage = msg)
                     }
                 }
         }

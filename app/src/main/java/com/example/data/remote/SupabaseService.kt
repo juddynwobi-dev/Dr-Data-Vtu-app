@@ -583,6 +583,20 @@ object SupabaseService {
         Unit
     }
 
+    suspend fun signOutLocal(bearerToken: String): Result<Unit> = runCatching {
+        val cleanToken = bearerToken.trim()
+        if (cleanToken.isNotBlank()) {
+            gw(
+                path = "/auth/v1/logout",
+                method = "POST",
+                query = mapOf("scope" to "local"),
+                bearerTokenOverride = cleanToken,
+                allowRefresh = false
+            )
+        }
+        Unit
+    }
+
     // ---- Database / RPC helpers ----
 
     suspend fun fetchLiveVtuPrices(): Result<List<RemoteVtuPrice>> = runCatching {
