@@ -705,6 +705,11 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             withContext(Dispatchers.IO) {
                 db.userProfileDao().upsertProfile(profile)
             }
+        } else if (email.isNotBlank() && !profile.email.equals(email, ignoreCase = true)) {
+            profile = profile.copy(email = email.trim(), updatedAt = System.currentTimeMillis())
+            withContext(Dispatchers.IO) {
+                db.userProfileDao().upsertProfile(profile)
+            }
         }
         _uiState.update {
             it.copy(
@@ -730,7 +735,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         syncLivePrices(silent = true)
-        val loaded = refreshRemoteData(uid)
+        val loaded = refreshRemoteData(uid, authEmailOverride = email.trim().takeIf { it.isNotBlank() })
         if (!loaded) {
             _uiState.update {
                 it.copy(
@@ -758,17 +763,32 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
         pushNotification("Welcome to Dr Data", "Signed in as ${profile.fullName}.")
     }
 
-    private suspend fun refreshRemoteData(uid: String): Boolean {
+    private suspend fun refreshRemoteData(
+        uid: String,
+        authEmailOverride: String? = null
+    ): Boolean {
         if (!SupabaseService.isLiveConfigured) return true
         val db = activeDb ?: return false
+        val authoritativeEmail = SupabaseService.getCurrentUser().getOrNull()?.email?.trim()?.takeIf { it.isNotBlank() }
+            ?: authEmailOverride?.trim()?.takeIf { it.isNotBlank() }
+        if (!authoritativeEmail.isNullOrBlank() && !authoritativeEmail.equals(secureStorage.getLastEmail(), ignoreCase = true)) {
+            secureStorage.saveSessionTokens(
+                secureStorage.getAccessToken(),
+                secureStorage.getRefreshToken(),
+                uid,
+                authoritativeEmail
+            )
+        }
         var profileBank: String? = null
         var profileAcctName: String? = null
         SupabaseService.fetchMyProfile(uid).getOrNull()?.let { remote ->
             profileBank = remote.permanentAccountBank?.takeIf { it.isNotBlank() }
             profileAcctName = remote.permanentAccountName?.takeIf { it.isNotBlank() }
             val current = db.userProfileDao().getProfile(uid)
-            val merged = (current ?: UserProfileEntity(uid, remote.email, remote.fullName ?: "", remote.phone ?: "")).copy(
-                email = remote.email.ifBlank { current?.email.orEmpty() },
+            val resolvedEmail = authoritativeEmail
+                ?: current?.email.orEmpty()
+            val merged = (current ?: UserProfileEntity(uid, resolvedEmail, remote.fullName ?: "", remote.phone ?: "")).copy(
+                email = resolvedEmail,
                 fullName = remote.fullName ?: current?.fullName.orEmpty(),
                 phone = remote.phone ?: current?.phone.orEmpty(),
                 avatarUrl = remote.avatarUrl?.takeIf { it.isNotBlank() },
@@ -783,8 +803,10 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
         val remoteUser = userRowResult.getOrNull()
         if (remoteUser != null) {
             val current = db.userProfileDao().getProfile(uid)
-            val merged = (current ?: UserProfileEntity(uid, remoteUser.email, remoteUser.fullName ?: "", remoteUser.phone ?: "")).copy(
-                email = remoteUser.email.ifBlank { current?.email.orEmpty() },
+            val resolvedEmail = authoritativeEmail
+                ?: current?.email.orEmpty()
+            val merged = (current ?: UserProfileEntity(uid, resolvedEmail, remoteUser.fullName ?: "", remoteUser.phone ?: "")).copy(
+                email = resolvedEmail,
                 fullName = remoteUser.fullName ?: current?.fullName.orEmpty(),
                 phone = remoteUser.phone ?: current?.phone.orEmpty(),
                 walletBalance = remoteUser.walletBalance,
@@ -2508,7 +2530,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 newDone = true
             }
 
-            // Refresh displayed email from GET /auth/v1/user
+            // Refresh displayed email directly from GET /auth/v1/user
             val refreshedUser = SupabaseService.getCurrentUser().getOrNull()
             val confirmedEmail = refreshedUser?.email?.ifBlank { null } ?: newEmail
             val updated = profile.copy(email = confirmedEmail, updatedAt = System.currentTimeMillis())

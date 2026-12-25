@@ -288,7 +288,8 @@ export function App() {
   }, []);
 
   const refreshUserFromDatabase = useCallback(async (userId: string): Promise<{ ok: boolean; pinHash: string }> => {
-    const [profileRes, userRes] = await Promise.all([
+    const [authUserRes, profileRes, userRes] = await Promise.all([
+      gw<GatewayUser>('/auth/v1/user', { method: 'GET' }),
       gw<Array<Record<string, unknown>>>('/rest/v1/profiles', {
         query: { select: '*', id: `eq.${userId}` },
       }),
@@ -296,6 +297,11 @@ export function App() {
         query: { select: '*', id: `eq.${userId}` },
       }),
     ]);
+
+    const authEmail =
+      authUserRes.ok && typeof authUserRes.data?.email === 'string' && authUserRes.data.email.trim()
+        ? authUserRes.data.email.trim()
+        : undefined;
 
     const strField = (row: Record<string, unknown>, ...keys: string[]): string | undefined => {
       for (const k of keys) {
@@ -348,6 +354,7 @@ export function App() {
       if (!prev || prev.id !== userId) return prev;
       const next: UserState = {
         ...prev,
+        email: authEmail || prev.email,
         avatarUrl: profileRes.ok ? avatarUrl : prev.avatarUrl,
         permanentAccountLoaded: userRes.ok ? true : prev.permanentAccountLoaded,
       };

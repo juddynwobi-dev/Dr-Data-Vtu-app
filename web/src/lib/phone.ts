@@ -68,5 +68,5 @@ export const SUPPORT_INFO = {
   whatsappUrl:
     'https://wa.me/2347025070367?text=Hello%20Dr%20Data%20Support%2C%20I%20need%20assistance.',
   telegramUrl: 'https://t.me/+2347025070367',
-  footer: 'Dr Data • Version 17.0.0',
+  footer: 'Dr Data • Version 18.0.0',
 };
