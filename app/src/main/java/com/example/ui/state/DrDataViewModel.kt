@@ -788,14 +788,22 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 updatedAt = System.currentTimeMillis()
             )
             db.userProfileDao().upsertProfile(merged)
+            val permAcct = remoteUser.permanentAccountNumber?.takeIf { acct -> acct.isNotBlank() && acct != "—" }
+            var resolvedBank = remoteUser.permanentAccountBank?.takeIf { b -> b.isNotBlank() }
+            var resolvedName = remoteUser.permanentAccountName?.takeIf { n -> n.isNotBlank() }
+            if (permAcct != null && (resolvedBank.isNullOrBlank() || resolvedName.isNullOrBlank())) {
+                val vaDetails = SupabaseService.fetchMyPermanentVirtualAccount(uid, permAcct)
+                if (resolvedBank.isNullOrBlank()) resolvedBank = vaDetails?.bankName
+                if (resolvedName.isNullOrBlank()) resolvedName = vaDetails?.accountName
+            }
             // Single source of truth: public.users controls PIN, permanent account, and read-only history.
             _uiState.update {
                 it.copy(
                     transactionPinHash = remoteUser.transactionPin?.takeIf { p -> p.isNotBlank() },
                     pinLoaded = true,
-                    permAccountNumber = remoteUser.permanentAccountNumber?.takeIf { acct -> acct.isNotBlank() && acct != "—" },
-                    permBankName = remoteUser.permanentAccountBank?.takeIf { b -> b.isNotBlank() },
-                    permAccountName = remoteUser.permanentAccountName?.takeIf { n -> n.isNotBlank() },
+                    permAccountNumber = permAcct,
+                    permBankName = resolvedBank,
+                    permAccountName = resolvedName,
                     vaStatus = remoteUser.vaStatus?.takeIf { s -> s.isNotBlank() },
                     ninVerified = remoteUser.ninVerified,
                     permanentAccountLoaded = true,
@@ -2831,7 +2839,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
     }
 }
 
-private const val SESSION_EXPIRED_MESSAGE = "Your session expired after 3 hours. Please sign in again."
+private const val SESSION_EXPIRED_MESSAGE = "Your session expired after 30 minutes. Please sign in again."
 
 private data class StartupBootSnapshot(
     val isLiveBackend: Boolean,

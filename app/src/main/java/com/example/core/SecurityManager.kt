@@ -100,7 +100,7 @@ class SecureStorage(context: Context) {
         if (prefs.contains("dark_mode")) prefs.getBoolean("dark_mode", false) else null
 
     companion object {
-        const val SESSION_MAX_AGE_MS = 3L * 60L * 60L * 1000L // 3 hours
+        const val SESSION_MAX_AGE_MS = 30L * 60L * 1000L // 30 minutes
         private const val KEY_SIGNED_IN_AT_MS = "sb_signed_in_at_ms"
         private const val KEY_HAS_SAVED_SESSION = "has_saved_session"
 

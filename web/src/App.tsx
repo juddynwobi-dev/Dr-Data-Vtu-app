@@ -116,8 +116,8 @@ const hasActivePermanentAccount = (u: UserState | null | undefined): boolean =>
       u.permAccountNumber.trim() !== '—',
   );
 
-const SESSION_MAX_AGE_MS = 3 * 60 * 60 * 1000; // 3 hours
-const SESSION_EXPIRED_MSG = 'Your session expired after 3 hours. Please sign in again.';
+const SESSION_MAX_AGE_MS = 30 * 60 * 1000; // 30 minutes
+const SESSION_EXPIRED_MSG = 'Your session expired after 30 minutes. Please sign in again.';
 
 export function App() {
   const [darkMode, setDarkMode] = useState(false);
@@ -327,8 +327,20 @@ export function App() {
       };
       if (uRow) {
         const acct = strField(uRow, 'permanent_account_number');
-        const bank = strField(uRow, 'permanent_account_bank', 'permanent_bank_name', 'va_bank_name', 'bank_name');
-        const acctName = strField(uRow, 'permanent_account_name', 'va_account_name', 'account_name');
+        const bank = strField(uRow, 'permanent_account_bank', 'permanent_bank_name', 'va_bank_name', 'bank_name', 'account_bank');
+        const acctName = strField(
+          uRow,
+          'permanent_account_name',
+          'va_account_name',
+          'account_name',
+          'permanent_account_holder',
+          'account_holder_name',
+          'bank_account_name',
+          'customer_name',
+          'va_name',
+          'beneficiary_name',
+          'account_title',
+        );
         const vaStatus = strField(uRow, 'va_status');
         const wb = Number(uRow.wallet_balance);
         const cb = Number(uRow.cashback_balance);
@@ -353,21 +365,48 @@ export function App() {
     if (uRow) {
       const acct = strField(uRow, 'permanent_account_number');
       if (acct && acct !== '—') {
-        const vaRes = await gw<Array<{ account_type?: string; bank_name?: string; account_name?: string }>>(
+        const vaRes = await gw<Array<Record<string, unknown>>>(
           '/rest/v1/virtual_accounts',
           { query: { select: '*', user_id: `eq.${userId}` } },
         );
+        const rows = vaRes.ok && Array.isArray(vaRes.data) ? vaRes.data : [];
         const permRow =
-          vaRes.ok && Array.isArray(vaRes.data)
-            ? vaRes.data.find((a) => (a.account_type ?? '').toLowerCase() === 'permanent')
-            : undefined;
+          rows.find((a) => strField(a, 'account_number', 'permanent_account_number', 'virtual_account_number') === acct) ??
+          rows.find((a) => (strField(a, 'account_type', 'type') ?? '').toLowerCase() === 'permanent') ??
+          rows.find((a) =>
+            Boolean(
+              strField(
+                a,
+                'account_name',
+                'permanent_account_name',
+                'va_account_name',
+                'account_holder_name',
+                'bank_account_name',
+                'customer_name',
+                'beneficiary_name',
+                'account_title',
+              ),
+            ),
+          );
         if (permRow) {
+          const vaBank = strField(permRow, 'bank_name', 'permanent_account_bank', 'permanent_bank_name', 'va_bank_name', 'account_bank');
+          const vaAcctName = strField(
+            permRow,
+            'account_name',
+            'permanent_account_name',
+            'va_account_name',
+            'account_holder_name',
+            'bank_account_name',
+            'customer_name',
+            'beneficiary_name',
+            'account_title',
+          );
           setUser((prev) =>
             prev && prev.id === userId && hasActivePermanentAccount(prev)
               ? {
                   ...prev,
-                  permBankName: prev.permBankName || permRow.bank_name || '',
-                  permAccountName: prev.permAccountName || permRow.account_name || undefined,
+                  permBankName: prev.permBankName || vaBank || '',
+                  permAccountName: prev.permAccountName || vaAcctName || undefined,
                 }
               : prev,
           );

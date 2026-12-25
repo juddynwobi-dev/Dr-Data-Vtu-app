@@ -685,6 +685,16 @@ fun HomeDashboardScreen(
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
+                        if (state.hasActivePermanentAccount && !state.permAccountName.isNullOrBlank()) {
+                            Text(
+                                text = "Acct Name: ${state.permAccountName}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StatusSuccess,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         if (!state.permanentAccountError.isNullOrBlank()) {
                             Text(
                                 text = state.permanentAccountError,
@@ -898,6 +908,7 @@ fun HomeDashboardScreen(
                 !state.permanentAccountLoaded -> "Checking account..."
                 else -> "Not created yet"
             },
+            permAcctName = state.permAccountName?.takeIf { it.isNotBlank() },
             hasPermAcct = state.hasActivePermanentAccount,
             isCreatingPerm = state.isCreatingPermanentAccount,
             onDismiss = onDismissFundSheet,
@@ -1198,6 +1209,7 @@ fun TransactionRowCard(
 private fun FundWalletBottomSheet(
     permBank: String,
     permAcct: String,
+    permAcctName: String?,
     hasPermAcct: Boolean,
     isCreatingPerm: Boolean,
     onDismiss: () -> Unit,
@@ -1232,6 +1244,16 @@ private fun FundWalletBottomSheet(
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold
                         )
+                        if (hasPermAcct && !permAcctName.isNullOrBlank()) {
+                            Text(
+                                "Acct Name: $permAcctName",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StatusSuccess,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                     if (hasPermAcct) {
                         IconButton(onClick = onCopyAcct) {

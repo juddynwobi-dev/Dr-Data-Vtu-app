@@ -681,13 +681,82 @@ object SupabaseService {
             cashbackBalance = dbl("cashback_balance", "cashback"),
             transactionPin = str("transaction_pin"),
             permanentAccountNumber = str("permanent_account_number"),
-            permanentAccountBank = str("permanent_account_bank", "permanent_bank_name", "va_bank_name", "bank_name"),
-            permanentAccountName = str("permanent_account_name", "va_account_name", "account_name"),
+            permanentAccountBank = str(
+                "permanent_account_bank", "permanent_bank_name",
+                "va_bank_name", "bank_name", "account_bank"
+            ),
+            permanentAccountName = str(
+                "permanent_account_name", "va_account_name", "account_name",
+                "permanent_account_holder", "account_holder_name", "bank_account_name",
+                "customer_name", "va_name", "beneficiary_name", "account_title"
+            ),
             vaStatus = str("va_status"),
             ninVerified = bool("nin_verified"),
             vaStartedAt = str("va_started_at"),
             transactionHistory = historyList
         )
+    }
+
+    data class RemotePermanentAccountDetails(
+        val bankName: String? = null,
+        val accountName: String? = null,
+        val accountNumber: String? = null
+    )
+
+    suspend fun fetchMyPermanentVirtualAccount(
+        userId: String,
+        expectedAccountNumber: String? = null
+    ): RemotePermanentAccountDetails? {
+        return runCatching {
+            val resp = gw(
+                path = "/rest/v1/virtual_accounts",
+                method = "GET",
+                query = mapOf(
+                    "select" to "*",
+                    "user_id" to "eq.$userId"
+                )
+            )
+            if (!resp.isSuccessful) return@runCatching null
+            val arr = json.parseToJsonElement(resp.body).jsonArray
+            if (arr.isEmpty()) return@runCatching null
+            fun str(obj: JsonObject, vararg keys: String): String? = keys.firstNotNullOfOrNull { k ->
+                val el = obj[k]
+                if (el == null || el is JsonNull) null
+                else el.jsonPrimitive.contentOrNull?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", true) }
+            }
+            val cleanExpected = expectedAccountNumber?.trim().orEmpty()
+            val objects = arr.mapNotNull { it as? JsonObject }
+            val matched = objects.firstOrNull {
+                val acct = str(it, "account_number", "permanent_account_number", "virtual_account_number")
+                cleanExpected.isNotBlank() && acct == cleanExpected
+            } ?: objects.firstOrNull {
+                str(it, "account_type", "type")?.equals("permanent", ignoreCase = true) == true
+            } ?: objects.firstOrNull {
+                !str(
+                    it,
+                    "account_name", "permanent_account_name", "va_account_name",
+                    "account_holder_name", "bank_account_name", "customer_name",
+                    "beneficiary_name", "account_title"
+                ).isNullOrBlank()
+            } ?: return@runCatching null
+            RemotePermanentAccountDetails(
+                bankName = str(
+                    matched,
+                    "bank_name", "permanent_account_bank", "permanent_bank_name",
+                    "va_bank_name", "account_bank"
+                ),
+                accountName = str(
+                    matched,
+                    "account_name", "permanent_account_name", "va_account_name",
+                    "account_holder_name", "bank_account_name", "customer_name",
+                    "beneficiary_name", "account_title"
+                ),
+                accountNumber = str(
+                    matched,
+                    "account_number", "permanent_account_number", "virtual_account_number"
+                )
+            )
+        }.getOrNull()
     }
 
     suspend fun fetchMyTransactionHistory(userId: String): Result<List<TransactionEntity>> = runCatching {

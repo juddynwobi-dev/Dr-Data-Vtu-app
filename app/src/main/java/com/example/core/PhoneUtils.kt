@@ -94,7 +94,7 @@ object SupportInfo {
     const val PHONE_INTL = "+2347025070367"
     const val WHATSAPP_URL =
         "https://wa.me/2347025070367?text=Hello%20Dr%20Data%20Support%2C%20I%20need%20assistance."
-    const val APP_VERSION = "Dr Data • Version 15.0.0"
+    const val APP_VERSION = "Dr Data • Version 16.0.0"
 
     fun mailtoUri(): Uri = Uri.parse(
         "mailto:$EMAIL?subject=${Uri.encode(EMAIL_SUBJECT)}"

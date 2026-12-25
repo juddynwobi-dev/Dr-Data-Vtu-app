@@ -10,7 +10,7 @@
   </tr>
 </table>
 
-- **Current Version:** `15.0.0` (`versionCode = 16`)
+- **Current Version:** `16.0.0` (`versionCode = 17`)
 - **Application ID:** `com.drdata.app`
 - **Support:** `juddynwobi@gmail.com` • `07025070367`
 
@@ -26,7 +26,7 @@
 - **Wallet & Transactions:** Virtual account funding links, quick links to major Nigerian bank apps, transaction history, copyable/shareable receipts, and transaction alerts.
 - **Security & Session Control:**
   - Instant splash screen transitioning to sign-in or active session.
-  - Automatic session expiry **3 hours** after signing in (re-prompts sign-in without resetting on token refresh).
+  - Automatic session expiry **30 minutes** after signing in (re-prompts sign-in without resetting on token refresh).
   - 4-digit Transaction PIN with a secure built-in numeric keypad on the payment confirmation sheet across all services, plus optional **Fingerprint Payment** on Android.
 - **Profile & Community:** Profile picture uploads up to **20 MB** (automatically resized to max `1024 px` while preserving orientation/format) and a built-in Developer Forum.
 
@@ -45,12 +45,12 @@
 ```text
 .
 ├── app/                          # Native Android app (Kotlin + Jetpack Compose)
-│   ├── build.gradle.kts          # App config (versionName = "15.0.0", versionCode = 16)
+│   ├── build.gradle.kts          # App config (versionName = "16.0.0", versionCode = 17)
 │   └── src/main/
 │       ├── java/com/example/     # core/, data/, ui/, MainActivity.kt
 │       └── res/                  # Strings, themes, icons, drawables
 ├── web/                          # Companion React + TypeScript + Vite web app
-│   ├── package.json              # version = "15.0.0"
+│   ├── package.json              # version = "16.0.0"
 │   └── src/                      # App.tsx, components/, lib/
 ├── .github/workflows/
 │   └── build-apk.yml             # Automated Android build & GitHub Release workflow
@@ -96,12 +96,12 @@ npm run build
 
 ## Automated Releases (GitHub Actions)
 
-Pushing to any branch or creating a `v*` tag triggers `.github/workflows/build-apk.yml` (**Build & Release Dr Data v15.0.0**), which:
+Pushing to any branch or creating a `v*` tag triggers `.github/workflows/build-apk.yml` (**Build & Release Dr Data v16.0.0**), which:
 
-1. Reads `versionName` from `app/build.gradle.kts` (`15.0.0` → tag `v15.0.0`).
+1. Reads `versionName` from `app/build.gradle.kts` (`16.0.0` → tag `v16.0.0`).
 2. Builds the Android artifacts and generates `SHA256SUMS.txt`:
-   - If `KEYSTORE_BASE64`, `STORE_PASSWORD`, and `KEY_PASSWORD` are configured under **Settings → Secrets and variables → Actions**, it builds and attaches a **signed release APK** (`Dr-Data-v15.0.0.apk`) and **AAB** (`Dr-Data-v15.0.0.aab`).
-   - Otherwise, it builds and attaches an installable **debug APK** (`Dr-Data-v15.0.0-debug.apk`).
+   - If `KEYSTORE_BASE64`, `STORE_PASSWORD`, and `KEY_PASSWORD` are configured under **Settings → Secrets and variables → Actions**, it builds and attaches a **signed release APK** (`Dr-Data-v16.0.0.apk`) and **AAB** (`Dr-Data-v16.0.0.aab`).
+   - Otherwise, it builds and attaches an installable **debug APK** (`Dr-Data-v16.0.0-debug.apk`).
 3. Uploads workflow artifacts and creates/updates the corresponding **GitHub Release**.
 
 ---
