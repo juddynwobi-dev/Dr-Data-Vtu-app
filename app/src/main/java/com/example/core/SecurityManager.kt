@@ -1,6 +1,7 @@
 package com.example.core
 
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.os.Build
 import android.os.Debug
@@ -99,6 +100,21 @@ class SecureStorage(context: Context) {
     fun getDarkModeOverride(): Boolean? =
         if (prefs.contains("dark_mode")) prefs.getBoolean("dark_mode", false) else null
 
+    fun savePermanentAccountName(userId: String, accountNumber: String, accountName: String) {
+        val cleanAcct = accountNumber.trim()
+        val cleanName = accountName.trim()
+        if (userId.isBlank() || cleanAcct.isBlank() || cleanName.isBlank()) return
+        prefs.edit().putString("perm_acct_name_${userId}_$cleanAcct", cleanName).apply()
+    }
+
+    fun getPermanentAccountName(userId: String, accountNumber: String): String? {
+        val cleanAcct = accountNumber.trim()
+        if (userId.isBlank() || cleanAcct.isBlank()) return null
+        return prefs.getString("perm_acct_name_${userId}_$cleanAcct", null)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+    }
+
     companion object {
         const val SESSION_MAX_AGE_MS = 30L * 60L * 1000L // 30 minutes
         private const val KEY_SIGNED_IN_AT_MS = "sb_signed_in_at_ms"
@@ -189,47 +205,87 @@ object SecurityGuards {
         return null
     }
 
-    fun canAuthenticateBiometric(context: Context): Boolean {
-        val manager = BiometricManager.from(context)
-        val result = manager.canAuthenticate(
-            BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                BiometricManager.Authenticators.BIOMETRIC_WEAK
-        )
-        return result == BiometricManager.BIOMETRIC_SUCCESS
+    enum class BiometricAvailability {
+        READY,
+        NONE_ENROLLED,
+        TEMPORARILY_UNAVAILABLE,
+        UNAVAILABLE
     }
+
+    private const val ALLOWED_BIOMETRIC_AUTHENTICATORS =
+        BiometricManager.Authenticators.BIOMETRIC_STRONG or
+            BiometricManager.Authenticators.BIOMETRIC_WEAK
+
+    fun getBiometricAvailability(context: Context): BiometricAvailability {
+        return try {
+            val manager = BiometricManager.from(context)
+            when (manager.canAuthenticate(ALLOWED_BIOMETRIC_AUTHENTICATORS)) {
+                BiometricManager.BIOMETRIC_SUCCESS -> BiometricAvailability.READY
+                BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> BiometricAvailability.NONE_ENROLLED
+                BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE -> BiometricAvailability.TEMPORARILY_UNAVAILABLE
+                else -> BiometricAvailability.UNAVAILABLE
+            }
+        } catch (_: Throwable) {
+            BiometricAvailability.UNAVAILABLE
+        }
+    }
+
+    fun canAuthenticateBiometric(context: Context): Boolean =
+        getBiometricAvailability(context) == BiometricAvailability.READY
 
     fun promptBiometric(
         activity: FragmentActivity,
         title: String,
         subtitle: String,
         onSuccess: () -> Unit,
-        onError: (String) -> Unit
+        onError: (String) -> Unit,
+        onUsePin: (() -> Unit)? = null,
+        onCancel: (() -> Unit)? = null
     ) {
-        val executor = ContextCompat.getMainExecutor(activity)
-        val prompt = BiometricPrompt(
-            activity,
-            executor,
-            object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    super.onAuthenticationSucceeded(result)
-                    onSuccess()
-                }
+        try {
+            val executor = ContextCompat.getMainExecutor(activity)
+            val prompt = BiometricPrompt(
+                activity,
+                executor,
+                object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                        super.onAuthenticationSucceeded(result)
+                        onSuccess()
+                    }
 
-                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                    super.onAuthenticationError(errorCode, errString)
-                    onError(errString.toString())
-                }
+                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                        super.onAuthenticationError(errorCode, errString)
+                        when (errorCode) {
+                            BiometricPrompt.ERROR_NEGATIVE_BUTTON -> onUsePin?.invoke()
+                            BiometricPrompt.ERROR_USER_CANCELED,
+                            BiometricPrompt.ERROR_CANCELED -> onCancel?.invoke()
+                            else -> onError(errString.toString())
+                        }
+                    }
 
-                override fun onAuthenticationFailed() {
-                    super.onAuthenticationFailed()
+                    override fun onAuthenticationFailed() {
+                        super.onAuthenticationFailed()
+                    }
                 }
-            }
-        )
-        val info = BiometricPrompt.PromptInfo.Builder()
-            .setTitle(title)
-            .setSubtitle(subtitle)
-            .setNegativeButtonText("Use PIN")
-            .build()
-        prompt.authenticate(info)
+            )
+            val info = BiometricPrompt.PromptInfo.Builder()
+                .setTitle(title)
+                .setSubtitle(subtitle)
+                .setAllowedAuthenticators(ALLOWED_BIOMETRIC_AUTHENTICATORS)
+                .setNegativeButtonText("Use PIN")
+                .build()
+            prompt.authenticate(info)
+        } catch (t: Throwable) {
+            onError(t.message?.takeIf { it.isNotBlank() } ?: "Could not start fingerprint prompt.")
+        }
     }
+}
+
+/**
+ * Safely unwraps Compose / Dialog ContextWrappers to retrieve the hosting FragmentActivity.
+ */
+tailrec fun Context.findFragmentActivity(): FragmentActivity? = when (this) {
+    is FragmentActivity -> this
+    is ContextWrapper -> baseContext?.findFragmentActivity()
+    else -> null
 }

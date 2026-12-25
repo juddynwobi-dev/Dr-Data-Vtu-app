@@ -52,6 +52,7 @@ import {
   EDGE_FUNCTIONS,
   EMAIL_ALREADY_REGISTERED_MSG,
   EMAIL_NOT_REGISTERED_MSG,
+  extractNestedVaField,
   getMyApiKeyInfo,
   gw,
   hashTransactionPin,
@@ -66,6 +67,8 @@ import {
   saveTransactionPinHash,
   setSessionTokens,
   uploadAvatar,
+  VA_ACCOUNT_NAME_KEYS,
+  VA_BANK_NAME_KEYS,
   verifyTransactionPinHash,
   type GatewayAuthResponse,
   type GatewayUser,
@@ -209,6 +212,7 @@ export function App() {
   const [dailyCalls, setDailyCalls] = useState(0);
   const [topics, setTopics] = useState<ForumTopic[]>(DEFAULT_FORUM_TOPICS);
   const [activeReceipt, setActiveReceipt] = useState<TransactionRecord | null>(null);
+  const [isPurchasingVtu, setIsPurchasingVtu] = useState(false);
   const [headerAvatarFailed, setHeaderAvatarFailed] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -285,8 +289,8 @@ export function App() {
 
   const refreshUserFromDatabase = useCallback(async (userId: string): Promise<{ ok: boolean; pinHash: string }> => {
     const [profileRes, userRes] = await Promise.all([
-      gw<Array<{ avatar_url?: string | null }>>('/rest/v1/profiles', {
-        query: { select: 'avatar_url', id: `eq.${userId}` },
+      gw<Array<Record<string, unknown>>>('/rest/v1/profiles', {
+        query: { select: '*', id: `eq.${userId}` },
       }),
       gw<Array<Record<string, unknown>>>('/rest/v1/users', {
         query: { select: '*', id: `eq.${userId}` },
@@ -301,15 +305,37 @@ export function App() {
       return undefined;
     };
 
-    const avatarUrl =
+    const pRow =
       profileRes.ok && Array.isArray(profileRes.data) && profileRes.data.length > 0
-        ? profileRes.data[0]?.avatar_url?.trim() || undefined
+        ? profileRes.data[0]
         : undefined;
+    const avatarUrl = pRow ? strField(pRow, 'avatar_url') : undefined;
+    const profileBank = pRow ? extractNestedVaField(pRow, VA_BANK_NAME_KEYS) : undefined;
+    const profileAcctName = pRow ? extractNestedVaField(pRow, VA_ACCOUNT_NAME_KEYS) : undefined;
 
     const uRow =
       userRes.ok && Array.isArray(userRes.data) && userRes.data.length > 0
         ? userRes.data[0]
         : undefined;
+
+    const cachedPermNameKey = (acctNum: string) => `drdata_perm_acct_name_${userId}_${acctNum}`;
+    const readCachedPermName = (acctNum: string): string | undefined => {
+      try {
+        const v = localStorage.getItem(cachedPermNameKey(acctNum))?.trim();
+        return v && v.toLowerCase() !== 'null' ? v : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+    const saveCachedPermName = (acctNum: string, acctName: string) => {
+      try {
+        if (acctNum.trim() && acctName.trim()) {
+          localStorage.setItem(cachedPermNameKey(acctNum.trim()), acctName.trim());
+        }
+      } catch {
+        // Ignore storage quota/privacy mode failures
+      }
+    };
 
     const remotePinHash = uRow ? strField(uRow, 'transaction_pin') ?? '' : '';
     if (userRes.ok) {
@@ -327,25 +353,18 @@ export function App() {
       };
       if (uRow) {
         const acct = strField(uRow, 'permanent_account_number');
-        const bank = strField(uRow, 'permanent_account_bank', 'permanent_bank_name', 'va_bank_name', 'bank_name', 'account_bank');
-        const acctName = strField(
-          uRow,
-          'permanent_account_name',
-          'va_account_name',
-          'account_name',
-          'permanent_account_holder',
-          'account_holder_name',
-          'bank_account_name',
-          'customer_name',
-          'va_name',
-          'beneficiary_name',
-          'account_title',
-        );
+        const cleanAcct = acct && acct !== '—' ? acct : '';
+        const bank = extractNestedVaField(uRow, VA_BANK_NAME_KEYS) || profileBank || '';
+        const acctName =
+          extractNestedVaField(uRow, VA_ACCOUNT_NAME_KEYS) ||
+          profileAcctName ||
+          (cleanAcct ? readCachedPermName(cleanAcct) : undefined);
+        if (cleanAcct && acctName) saveCachedPermName(cleanAcct, acctName);
         const vaStatus = strField(uRow, 'va_status');
         const wb = Number(uRow.wallet_balance);
         const cb = Number(uRow.cashback_balance);
-        next.permAccountNumber = acct && acct !== '—' ? acct : '';
-        next.permBankName = bank || '';
+        next.permAccountNumber = cleanAcct;
+        next.permBankName = bank;
         next.permAccountName = acctName;
         next.vaStatus = vaStatus;
         next.ninVerified =
@@ -369,44 +388,38 @@ export function App() {
           '/rest/v1/virtual_accounts',
           { query: { select: '*', user_id: `eq.${userId}` } },
         );
-        const rows = vaRes.ok && Array.isArray(vaRes.data) ? vaRes.data : [];
+        let rows = vaRes.ok && Array.isArray(vaRes.data) ? vaRes.data : [];
+        if (rows.length === 0) {
+          const byAcctRes = await gw<Array<Record<string, unknown>>>(
+            '/rest/v1/virtual_accounts',
+            { query: { select: '*', account_number: `eq.${acct}` } },
+          );
+          rows = byAcctRes.ok && Array.isArray(byAcctRes.data) ? byAcctRes.data : [];
+        }
+        const acctNumKeys = [
+          'account_number',
+          'accountNumber',
+          'permanent_account_number',
+          'permanentAccountNumber',
+          'virtual_account_number',
+          'virtualAccountNumber',
+          'nuban',
+        ];
         const permRow =
-          rows.find((a) => strField(a, 'account_number', 'permanent_account_number', 'virtual_account_number') === acct) ??
-          rows.find((a) => (strField(a, 'account_type', 'type') ?? '').toLowerCase() === 'permanent') ??
-          rows.find((a) =>
-            Boolean(
-              strField(
-                a,
-                'account_name',
-                'permanent_account_name',
-                'va_account_name',
-                'account_holder_name',
-                'bank_account_name',
-                'customer_name',
-                'beneficiary_name',
-                'account_title',
-              ),
-            ),
-          );
+          rows.find((a) => extractNestedVaField(a, acctNumKeys) === acct) ??
+          rows.find((a) => (extractNestedVaField(a, ['account_type', 'accountType', 'type']) ?? '').toLowerCase() === 'permanent') ??
+          rows.find((a) => Boolean(extractNestedVaField(a, VA_ACCOUNT_NAME_KEYS))) ??
+          rows[0];
         if (permRow) {
-          const vaBank = strField(permRow, 'bank_name', 'permanent_account_bank', 'permanent_bank_name', 'va_bank_name', 'account_bank');
-          const vaAcctName = strField(
-            permRow,
-            'account_name',
-            'permanent_account_name',
-            'va_account_name',
-            'account_holder_name',
-            'bank_account_name',
-            'customer_name',
-            'beneficiary_name',
-            'account_title',
-          );
+          const vaBank = extractNestedVaField(permRow, VA_BANK_NAME_KEYS);
+          const vaAcctName = extractNestedVaField(permRow, VA_ACCOUNT_NAME_KEYS);
+          if (vaAcctName) saveCachedPermName(acct, vaAcctName);
           setUser((prev) =>
             prev && prev.id === userId && hasActivePermanentAccount(prev)
               ? {
                   ...prev,
                   permBankName: prev.permBankName || vaBank || '',
-                  permAccountName: prev.permAccountName || vaAcctName || undefined,
+                  permAccountName: prev.permAccountName || vaAcctName || readCachedPermName(acct) || undefined,
                 }
               : prev,
           );
@@ -1117,11 +1130,13 @@ export function App() {
       return showToast('Something went wrong, please try again');
     }
 
-    const res = await gw(EDGE_FUNCTIONS.gsubzVtuServices, {
-      method: 'POST',
-      body,
-    });
-    const failureMsg = detectVtuPurchaseFailure(res);
+    setIsPurchasingVtu(true);
+    try {
+      const res = await gw(EDGE_FUNCTIONS.gsubzVtuServices, {
+        method: 'POST',
+        body,
+      });
+      const failureMsg = detectVtuPurchaseFailure(res);
     if (failureMsg) {
       const failedTx: TransactionRecord = {
         id: reference,
@@ -1199,9 +1214,12 @@ export function App() {
       }
       await refreshHistoryFromDatabase(user.id);
     }
-    setDailyCalls((c) => c + 1);
-    setActiveReceipt(tx);
-    showToast(`${p.title} successful`);
+      setDailyCalls((c) => c + 1);
+      setActiveReceipt(tx);
+      showToast(`${p.title} successful`);
+    } finally {
+      setIsPurchasingVtu(false);
+    }
   };
 
   const handleCreatePermanentAccount = async (nin?: string) => {
@@ -1236,6 +1254,13 @@ export function App() {
       return;
     }
     const parsed = parseVirtualAccountResponse(res.data, `Dr Data / ${user.fullName}`, false);
+    if (user.id && parsed.accountNumber && parsed.hasExplicitAccountName && parsed.accountName) {
+      try {
+        localStorage.setItem(`drdata_perm_acct_name_${user.id}_${parsed.accountNumber.trim()}`, parsed.accountName.trim());
+      } catch {
+        // Ignore storage quota/privacy mode failures
+      }
+    }
     if (user.id) {
       // Always re-read public.users as the single source of truth (no local flags).
       await refreshUserFromDatabase(user.id);
@@ -2447,6 +2472,41 @@ export function App() {
               Unlock
             </button>
           </form>
+        </div>
+      )}
+
+      {isPurchasingVtu && (
+        <div
+          role="status"
+          aria-live="polite"
+          aria-label="Processing VTU purchase"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/30"
+        >
+          <div className="relative w-[78px] h-[78px] rounded-full bg-[#0C1A33]/90 shadow-2xl flex items-center justify-center">
+            <svg className="absolute inset-[6px] w-[66px] h-[66px] animate-spin" viewBox="0 0 66 66">
+              <circle
+                cx="33"
+                cy="33"
+                r="29"
+                fill="none"
+                stroke="#3B82F6"
+                strokeOpacity="0.24"
+                strokeWidth="4"
+              />
+              <path
+                d="M33 4 A29 29 0 0 1 60.2 22.8"
+                fill="none"
+                stroke="#3B82F6"
+                strokeWidth="4"
+                strokeLinecap="round"
+              />
+            </svg>
+            <img
+              src="/dr-data-icon.png"
+              alt="Dr Data"
+              className="w-[46px] h-[46px] rounded-full object-cover"
+            />
+          </div>
         </div>
       )}
 

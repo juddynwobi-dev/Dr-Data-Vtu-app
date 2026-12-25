@@ -1,6 +1,7 @@
 package com.example.data.remote
 
 import android.util.Log
+import com.example.BuildConfig
 import com.example.data.local.TransactionEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -75,7 +76,9 @@ data class RemoteProfile(
     val nin: String? = null,
     @SerialName("nin_verified") val ninVerified: Boolean = false,
     @SerialName("wallet_balance") val walletBalance: Double = 0.0,
-    @SerialName("cashback_balance") val cashbackBalance: Double = 0.0
+    @SerialName("cashback_balance") val cashbackBalance: Double = 0.0,
+    @kotlinx.serialization.Transient val permanentAccountBank: String? = null,
+    @kotlinx.serialization.Transient val permanentAccountName: String? = null
 )
 
 @Serializable
@@ -110,6 +113,7 @@ data class VirtualAccountResult(
     val bankName: String,
     val accountNumber: String,
     val accountName: String,
+    val hasExplicitAccountName: Boolean = false,
     val expiresAt: String? = null,
     val reference: String? = null,
     val errorMessage: String? = null
@@ -672,6 +676,11 @@ object SupabaseService {
                 ?: el.jsonPrimitive.contentOrNull?.trim()?.equals("true", ignoreCase = true)
         } ?: false
         val historyList = parseTransactionHistoryArray(obj["transaction_history"], userId)
+        val resolvedBank = extractNestedVaField(obj, VA_BANK_NAME_KEYS)
+        val resolvedAcctName = extractNestedVaField(obj, VA_ACCOUNT_NAME_KEYS)
+        if (BuildConfig.DEBUG && !str("permanent_account_number").isNullOrBlank() && resolvedAcctName.isNullOrBlank()) {
+            android.util.Log.d("DrDataVA", "users row keys missing account name: ${obj.keys.sorted()}")
+        }
         RemoteUserRow(
             id = str("id").orEmpty(),
             email = str("email").orEmpty(),
@@ -681,15 +690,8 @@ object SupabaseService {
             cashbackBalance = dbl("cashback_balance", "cashback"),
             transactionPin = str("transaction_pin"),
             permanentAccountNumber = str("permanent_account_number"),
-            permanentAccountBank = str(
-                "permanent_account_bank", "permanent_bank_name",
-                "va_bank_name", "bank_name", "account_bank"
-            ),
-            permanentAccountName = str(
-                "permanent_account_name", "va_account_name", "account_name",
-                "permanent_account_holder", "account_holder_name", "bank_account_name",
-                "customer_name", "va_name", "beneficiary_name", "account_title"
-            ),
+            permanentAccountBank = resolvedBank,
+            permanentAccountName = resolvedAcctName,
             vaStatus = str("va_status"),
             ninVerified = bool("nin_verified"),
             vaStartedAt = str("va_started_at"),
@@ -703,60 +705,132 @@ object SupabaseService {
         val accountNumber: String? = null
     )
 
+    private val VA_BANK_NAME_KEYS = listOf(
+        "permanent_account_bank", "permanentAccountBank",
+        "permanent_bank_name", "permanentBankName",
+        "va_bank_name", "vaBankName",
+        "virtual_account_bank", "virtualAccountBank",
+        "bank_name", "bankName",
+        "account_bank_name", "accountBankName",
+        "account_bank", "accountBank",
+        "flw_bank_name", "flwBankName",
+        "bank"
+    )
+
+    private val VA_ACCOUNT_NAME_KEYS = listOf(
+        "permanent_account_name", "permanentAccountName",
+        "permanent_bank_account_name", "permanentBankAccountName",
+        "va_account_name", "vaAccountName",
+        "virtual_account_name", "virtualAccountName",
+        "bank_account_name", "bankAccountName",
+        "account_name", "accountName",
+        "account_holder_name", "accountHolderName",
+        "permanent_account_holder", "permanentAccountHolder",
+        "va_account_holder", "vaAccountHolder",
+        "va_holder_name", "vaHolderName",
+        "holder_name", "holderName",
+        "account_title", "accountTitle",
+        "beneficiary_name", "beneficiaryName",
+        "flw_account_name", "flwAccountName",
+        "acct_name", "acctName",
+        "nuban_name", "nubanName",
+        "account_owner", "accountOwner",
+        "owner_name", "ownerName",
+        "customer_name", "customerName",
+        "va_name", "vaName"
+    )
+
+    private val VA_NESTED_CONTAINER_KEYS = listOf(
+        "data", "account", "virtual_account", "virtualAccount",
+        "permanent_account", "permanentAccount", "va_details", "vaDetails",
+        "va_data", "vaData", "va_meta", "vaMeta", "account_meta", "accountMeta",
+        "meta", "metadata", "raw_response", "rawResponse",
+        "provider_response", "providerResponse", "flw_response", "flwResponse",
+        "flw_data", "flwData", "payload", "result", "response"
+    )
+
+    private fun extractNestedVaField(
+        root: JsonObject,
+        keys: List<String>,
+        depth: Int = 0
+    ): String? {
+        if (depth > 3) return null
+        val lowerEntries = root.entries.associateBy { it.key.lowercase() }
+        for (k in keys) {
+            val el = root[k] ?: lowerEntries[k.lowercase()]?.value ?: continue
+            if (el is JsonNull) continue
+            val value = runCatching { el.jsonPrimitive.contentOrNull }.getOrNull()
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) && !it.startsWith("{") && !it.startsWith("[") }
+            if (value != null) return value
+        }
+        for (containerKey in VA_NESTED_CONTAINER_KEYS) {
+            val el = root[containerKey] ?: lowerEntries[containerKey.lowercase()]?.value ?: continue
+            val nestedObj = when {
+                el is JsonObject -> el
+                el !is JsonNull -> {
+                    val rawStr = runCatching { el.jsonPrimitive.contentOrNull }.getOrNull()?.trim().orEmpty()
+                    if (rawStr.startsWith("{")) parseJsonObject(rawStr) else null
+                }
+                else -> null
+            } ?: continue
+            val found = extractNestedVaField(nestedObj, keys, depth + 1)
+            if (found != null) return found
+        }
+        return null
+    }
+
     suspend fun fetchMyPermanentVirtualAccount(
         userId: String,
         expectedAccountNumber: String? = null
     ): RemotePermanentAccountDetails? {
-        return runCatching {
-            val resp = gw(
-                path = "/rest/v1/virtual_accounts",
-                method = "GET",
-                query = mapOf(
-                    "select" to "*",
-                    "user_id" to "eq.$userId"
+        suspend fun queryVirtualAccounts(query: Map<String, String>): List<JsonObject> {
+            return runCatching {
+                val resp = gw(
+                    path = "/rest/v1/virtual_accounts",
+                    method = "GET",
+                    query = query
                 )
-            )
-            if (!resp.isSuccessful) return@runCatching null
-            val arr = json.parseToJsonElement(resp.body).jsonArray
-            if (arr.isEmpty()) return@runCatching null
-            fun str(obj: JsonObject, vararg keys: String): String? = keys.firstNotNullOfOrNull { k ->
-                val el = obj[k]
-                if (el == null || el is JsonNull) null
-                else el.jsonPrimitive.contentOrNull?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", true) }
-            }
-            val cleanExpected = expectedAccountNumber?.trim().orEmpty()
-            val objects = arr.mapNotNull { it as? JsonObject }
-            val matched = objects.firstOrNull {
-                val acct = str(it, "account_number", "permanent_account_number", "virtual_account_number")
-                cleanExpected.isNotBlank() && acct == cleanExpected
-            } ?: objects.firstOrNull {
-                str(it, "account_type", "type")?.equals("permanent", ignoreCase = true) == true
-            } ?: objects.firstOrNull {
-                !str(
-                    it,
-                    "account_name", "permanent_account_name", "va_account_name",
-                    "account_holder_name", "bank_account_name", "customer_name",
-                    "beneficiary_name", "account_title"
-                ).isNullOrBlank()
-            } ?: return@runCatching null
-            RemotePermanentAccountDetails(
-                bankName = str(
-                    matched,
-                    "bank_name", "permanent_account_bank", "permanent_bank_name",
-                    "va_bank_name", "account_bank"
-                ),
-                accountName = str(
-                    matched,
-                    "account_name", "permanent_account_name", "va_account_name",
-                    "account_holder_name", "bank_account_name", "customer_name",
-                    "beneficiary_name", "account_title"
-                ),
-                accountNumber = str(
-                    matched,
-                    "account_number", "permanent_account_number", "virtual_account_number"
-                )
-            )
-        }.getOrNull()
+                if (!resp.isSuccessful) {
+                    if (BuildConfig.DEBUG) {
+                        android.util.Log.d("DrDataVA", "virtual_accounts query failed: HTTP ${resp.code}")
+                    }
+                    return@runCatching emptyList()
+                }
+                json.parseToJsonElement(resp.body).jsonArray.mapNotNull { it as? JsonObject }
+            }.getOrDefault(emptyList())
+        }
+
+        val cleanExpected = expectedAccountNumber?.trim().orEmpty()
+        var objects = queryVirtualAccounts(mapOf("select" to "*", "user_id" to "eq.$userId"))
+        if (objects.isEmpty() && cleanExpected.isNotBlank()) {
+            objects = queryVirtualAccounts(mapOf("select" to "*", "account_number" to "eq.$cleanExpected"))
+        }
+        if (objects.isEmpty()) return null
+
+        val acctNumKeys = listOf(
+            "account_number", "accountNumber", "permanent_account_number",
+            "permanentAccountNumber", "virtual_account_number", "virtualAccountNumber", "nuban"
+        )
+        val matched = objects.firstOrNull {
+            val acct = extractNestedVaField(it, acctNumKeys)
+            cleanExpected.isNotBlank() && acct == cleanExpected
+        } ?: objects.firstOrNull {
+            extractNestedVaField(it, listOf("account_type", "accountType", "type"))
+                ?.equals("permanent", ignoreCase = true) == true
+        } ?: objects.firstOrNull {
+            !extractNestedVaField(it, VA_ACCOUNT_NAME_KEYS).isNullOrBlank()
+        } ?: objects.first()
+
+        val foundName = extractNestedVaField(matched, VA_ACCOUNT_NAME_KEYS)
+        if (BuildConfig.DEBUG && foundName.isNullOrBlank()) {
+            android.util.Log.d("DrDataVA", "virtual_accounts row keys missing account name: ${matched.keys.sorted()}")
+        }
+        return RemotePermanentAccountDetails(
+            bankName = extractNestedVaField(matched, VA_BANK_NAME_KEYS),
+            accountName = foundName,
+            accountNumber = extractNestedVaField(matched, acctNumKeys)
+        )
     }
 
     suspend fun fetchMyTransactionHistory(userId: String): Result<List<TransactionEntity>> = runCatching {
@@ -919,7 +993,13 @@ object SupabaseService {
             logIfRlsError("profiles SELECT (own row)", resp.code, resp.body)
             throw GatewayException(resp.code, friendlyError(resp.body, resp.code, "Failed to load profile."))
         }
-        json.decodeFromString<List<RemoteProfile>>(resp.body).firstOrNull()
+        val arr = json.parseToJsonElement(resp.body).jsonArray
+        val obj = arr.firstOrNull()?.jsonObject ?: return@runCatching null
+        val base = json.decodeFromString<RemoteProfile>(obj.toString())
+        base.copy(
+            permanentAccountBank = extractNestedVaField(obj, VA_BANK_NAME_KEYS),
+            permanentAccountName = extractNestedVaField(obj, VA_ACCOUNT_NAME_KEYS)
+        )
     }
 
     suspend fun fetchVirtualAccounts(userId: String): Result<List<RemoteVirtualAccount>> = runCatching {
@@ -1523,17 +1603,20 @@ object SupabaseService {
         val bankName = if (isDynamic) {
             "Flutterwave MFB"
         } else {
-            pick("bank_name", "bankName", "account_bank_name", "bank") ?: "Dedicated Virtual Account"
+            extractNestedVaField(root, VA_BANK_NAME_KEYS)
+                ?: pick("bank_name", "bankName", "account_bank_name", "bank")
+                ?: "Dedicated Virtual Account"
+        }
+        val explicitAcctName = if (isDynamic) {
+            null
+        } else {
+            extractNestedVaField(root, VA_ACCOUNT_NAME_KEYS)
+                ?: pick("account_name", "accountName", "account_holder_name", "customer_name")
         }
         val acctName = if (isDynamic) {
             "Wallet topup"
         } else {
-            pick(
-                "account_name",
-                "accountName",
-                "account_holder_name",
-                "customer_name"
-            ) ?: fallbackName
+            explicitAcctName ?: fallbackName
         }
         val expiresAt = pick(
             "expires_at",
@@ -1550,11 +1633,11 @@ object SupabaseService {
         } else {
             null
         }
-
         return VirtualAccountResult(
             bankName = bankName,
             accountNumber = acctNumber,
             accountName = acctName,
+            hasExplicitAccountName = !explicitAcctName.isNullOrBlank(),
             expiresAt = expiresAt,
             reference = reference,
             errorMessage = serverMsg

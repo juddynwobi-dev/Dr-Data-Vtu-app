@@ -522,8 +522,150 @@ export interface VirtualAccountResult {
   bankName: string;
   accountNumber: string;
   accountName: string;
+  hasExplicitAccountName?: boolean;
   expiresAt?: string;
   errorMessage?: string;
+}
+
+export const VA_BANK_NAME_KEYS = [
+  'permanent_account_bank',
+  'permanentAccountBank',
+  'permanent_bank_name',
+  'permanentBankName',
+  'va_bank_name',
+  'vaBankName',
+  'virtual_account_bank',
+  'virtualAccountBank',
+  'bank_name',
+  'bankName',
+  'account_bank_name',
+  'accountBankName',
+  'account_bank',
+  'accountBank',
+  'flw_bank_name',
+  'flwBankName',
+  'bank',
+];
+
+export const VA_ACCOUNT_NAME_KEYS = [
+  'permanent_account_name',
+  'permanentAccountName',
+  'permanent_bank_account_name',
+  'permanentBankAccountName',
+  'va_account_name',
+  'vaAccountName',
+  'virtual_account_name',
+  'virtualAccountName',
+  'bank_account_name',
+  'bankAccountName',
+  'account_name',
+  'accountName',
+  'account_holder_name',
+  'accountHolderName',
+  'permanent_account_holder',
+  'permanentAccountHolder',
+  'va_account_holder',
+  'vaAccountHolder',
+  'va_holder_name',
+  'vaHolderName',
+  'holder_name',
+  'holderName',
+  'account_title',
+  'accountTitle',
+  'beneficiary_name',
+  'beneficiaryName',
+  'flw_account_name',
+  'flwAccountName',
+  'acct_name',
+  'acctName',
+  'nuban_name',
+  'nubanName',
+  'account_owner',
+  'accountOwner',
+  'owner_name',
+  'ownerName',
+  'customer_name',
+  'customerName',
+  'va_name',
+  'vaName',
+];
+
+const VA_NESTED_CONTAINER_KEYS = [
+  'data',
+  'account',
+  'virtual_account',
+  'virtualAccount',
+  'permanent_account',
+  'permanentAccount',
+  'va_details',
+  'vaDetails',
+  'va_data',
+  'vaData',
+  'va_meta',
+  'vaMeta',
+  'account_meta',
+  'accountMeta',
+  'meta',
+  'metadata',
+  'raw_response',
+  'rawResponse',
+  'provider_response',
+  'providerResponse',
+  'flw_response',
+  'flwResponse',
+  'flw_data',
+  'flwData',
+  'payload',
+  'result',
+  'response',
+];
+
+export function extractNestedVaField(
+  root: Record<string, unknown>,
+  keys: string[],
+  depth = 0,
+): string | undefined {
+  if (depth > 3) return undefined;
+  const lowerEntries = new Map<string, unknown>();
+  for (const [k, v] of Object.entries(root)) {
+    lowerEntries.set(k.toLowerCase(), v);
+  }
+  for (const key of keys) {
+    const raw = Object.prototype.hasOwnProperty.call(root, key)
+      ? root[key]
+      : lowerEntries.get(key.toLowerCase());
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      if (trimmed && trimmed.toLowerCase() !== 'null' && !trimmed.startsWith('{') && !trimmed.startsWith('[')) {
+        return trimmed;
+      }
+    } else if (typeof raw === 'number' && Number.isFinite(raw)) {
+      return String(raw);
+    }
+  }
+  for (const containerKey of VA_NESTED_CONTAINER_KEYS) {
+    const raw = Object.prototype.hasOwnProperty.call(root, containerKey)
+      ? root[containerKey]
+      : lowerEntries.get(containerKey.toLowerCase());
+    let obj: Record<string, unknown> | undefined;
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      obj = raw as Record<string, unknown>;
+    } else if (typeof raw === 'string' && raw.trim().startsWith('{')) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          obj = parsed as Record<string, unknown>;
+        }
+      } catch {
+        obj = undefined;
+      }
+    }
+    if (obj) {
+      const found = extractNestedVaField(obj, keys, depth + 1);
+      if (found) return found;
+    }
+  }
+  return undefined;
 }
 
 export function parseVirtualAccountResponse(
@@ -536,6 +678,7 @@ export function parseVirtualAccountResponse(
       bankName: '',
       accountNumber: '',
       accountName: fallbackName,
+      hasExplicitAccountName: false,
       errorMessage: 'Empty or invalid response from server.',
     };
   }
@@ -545,6 +688,7 @@ export function parseVirtualAccountResponse(
       bankName: '',
       accountNumber: '',
       accountName: fallbackName,
+      hasExplicitAccountName: false,
       errorMessage: 'Empty or invalid response from server.',
     };
   }
@@ -557,11 +701,17 @@ export function parseVirtualAccountResponse(
         ? (typeof root.message === 'string' && root.message.trim() ? root.message.trim() : 'Account creation failed.')
         : undefined;
   if (explicitErr) {
-    return { bankName: '', accountNumber: '', accountName: fallbackName, errorMessage: explicitErr };
+    return {
+      bankName: '',
+      accountNumber: '',
+      accountName: fallbackName,
+      hasExplicitAccountName: false,
+      errorMessage: explicitErr,
+    };
   }
 
   const candidates: Record<string, unknown>[] = [root];
-  for (const key of ['data', 'account', 'virtual_account', 'result']) {
+  for (const key of VA_NESTED_CONTAINER_KEYS) {
     const nested = root[key];
     if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
       const obj = nested as Record<string, unknown>;
@@ -590,19 +740,28 @@ export function parseVirtualAccountResponse(
     return undefined;
   };
 
-  const accountNumber = pick('account_number', 'accountNumber', 'nuban', 'virtual_account_number', 'virtualAccountNumber') ?? '';
+  const accountNumber =
+    extractNestedVaField(root, ['account_number', 'accountNumber', 'nuban', 'virtual_account_number', 'virtualAccountNumber']) ?? '';
   const bankName = isDynamic
     ? 'Flutterwave MFB'
-    : (pick('bank_name', 'bankName', 'account_bank_name', 'bank') ?? 'Dedicated Virtual Account');
-  const accountName = isDynamic
-    ? 'Wallet topup'
-    : (pick('account_name', 'accountName', 'account_holder_name', 'customer_name') ?? fallbackName);
+    : (extractNestedVaField(root, VA_BANK_NAME_KEYS) ?? 'Dedicated Virtual Account');
+  const explicitAccountName = isDynamic
+    ? undefined
+    : extractNestedVaField(root, VA_ACCOUNT_NAME_KEYS);
+  const accountName = isDynamic ? 'Wallet topup' : (explicitAccountName ?? fallbackName);
   const expiresAt = pick('expires_at', 'expiresAt', 'account_expiration_datetime', 'expiry_date', 'expiryDate', 'expiration');
   const errorMessage = accountNumber
     ? undefined
     : pick('message', 'msg', 'detail', 'response_message') ?? 'The server did not return an account number.';
 
-  return { bankName, accountNumber, accountName, expiresAt, errorMessage };
+  return {
+    bankName,
+    accountNumber,
+    accountName,
+    hasExplicitAccountName: Boolean(explicitAccountName),
+    expiresAt,
+    errorMessage,
+  };
 }
 
 export interface ApiKeyInfo {

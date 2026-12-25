@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Clock, Copy, Delete, Mail, MessageCircle, Phone, Share2, ShieldCheck, X, XCircle } from 'lucide-react';
+import { CheckCircle2, Clock, Copy, Delete, Mail, MessageCircle, Phone, Send, Share2, ShieldCheck, X, XCircle } from 'lucide-react';
 import { formatNaira, SUPPORT_INFO } from '../lib/phone';
 import type { TransactionRecord } from '../lib/catalog';
 import { ProviderBadge } from './Badges';
@@ -51,7 +51,7 @@ export const CustomerSupportCard: React.FC<{ onToast: (msg: string) => void }> =
         <div className="flex items-center gap-2.5 min-w-0">
           <Phone className="w-4 h-4 text-brand shrink-0" />
           <div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">Phone &amp; WhatsApp</div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">Phone, WhatsApp &amp; Telegram</div>
             <div className="text-xs font-medium font-mono">{SUPPORT_INFO.phoneDisplay}</div>
           </div>
         </div>
@@ -80,6 +80,16 @@ export const CustomerSupportCard: React.FC<{ onToast: (msg: string) => void }> =
       >
         <MessageCircle className="w-4 h-4" />
         WhatsApp Support ({SUPPORT_INFO.phoneDisplay})
+      </a>
+
+      <a
+        href={SUPPORT_INFO.telegramUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-brand/40 text-brand hover:bg-brand-light/50 dark:hover:bg-brand-dark/30 text-sm font-semibold py-2.5 transition"
+      >
+        <Send className="w-4 h-4" />
+        Telegram Support ({SUPPORT_INFO.phoneDisplay})
       </a>
     </div>
   );

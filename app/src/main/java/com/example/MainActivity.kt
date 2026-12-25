@@ -67,6 +67,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.ui.components.CustomerSupportDialog
 import com.example.ui.components.TransactionReceiptDialog
+import com.example.ui.components.VtuPurchaseLoadingOverlay
 import com.example.ui.screens.AirtimeScreen
 import com.example.ui.screens.AppLockOverlay
 import com.example.ui.screens.AuthScreen
@@ -449,6 +450,8 @@ private fun DrDataRoot(viewModel: DrDataViewModel) {
         if (state.showSupportDialog) {
             CustomerSupportDialog(onDismiss = { viewModel.setSupportDialogVisible(false) })
         }
+
+        VtuPurchaseLoadingOverlay(visible = state.isPurchasingVtu)
 
         state.activeReceipt?.let { tx ->
             TransactionReceiptDialog(tx = tx, onDismiss = { viewModel.openReceipt(null) })

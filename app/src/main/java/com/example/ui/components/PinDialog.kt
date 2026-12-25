@@ -18,14 +18,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.Close
@@ -44,6 +47,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,8 +72,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.fragment.app.FragmentActivity
 import com.example.core.SecurityGuards
+import com.example.core.findFragmentActivity
 
 private val SheetBg = Color(0xFF0C2A35)
 private val SheetHeaderBadgeBg = Color(0xFF134148)
@@ -131,15 +135,41 @@ fun PinConfirmDialog(
     summaryValidity: String? = null
 ) {
     val context = LocalContext.current
-    val canUseBiometrics = remember(biometricEnabled, context) {
-        biometricEnabled &&
-            context is FragmentActivity &&
-            SecurityGuards.canAuthenticateBiometric(context)
+    val activity = remember(context) { context.findFragmentActivity() }
+    val biometricAvailability = remember(activity, context) {
+        SecurityGuards.getBiometricAvailability(activity ?: context)
     }
+    val deviceReadyForBiometrics =
+        activity != null && biometricAvailability == SecurityGuards.BiometricAvailability.READY
+    val canUseBiometrics = biometricEnabled && deviceReadyForBiometrics
+    val biometricHint = remember(biometricEnabled, deviceReadyForBiometrics, biometricAvailability) {
+        when {
+            biometricEnabled && !deviceReadyForBiometrics -> when (biometricAvailability) {
+                SecurityGuards.BiometricAvailability.NONE_ENROLLED ->
+                    "No fingerprint enrolled. Add one in phone Settings to pay with biometrics."
+                SecurityGuards.BiometricAvailability.TEMPORARILY_UNAVAILABLE ->
+                    "Fingerprint sensor is temporarily unavailable."
+                else -> null
+            }
+            !biometricEnabled && deviceReadyForBiometrics ->
+                "Fingerprint is off. Turn on Biometric Authentication in Profile & Security."
+            else -> null
+        }
+    }
+    var userChosePin by remember { mutableStateOf(false) }
+    var autoPrompted by remember { mutableStateOf(false) }
     var useFingerprintMode by remember { mutableStateOf(canUseBiometrics) }
     var pin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var keypadVisible by remember { mutableStateOf(true) }
+
+    LaunchedEffect(canUseBiometrics) {
+        if (canUseBiometrics && !userChosePin) {
+            useFingerprintMode = true
+        } else if (!canUseBiometrics) {
+            useFingerprintMode = false
+        }
+    }
 
     fun submitPin() {
         if (pin.length != 4) {
@@ -155,17 +185,30 @@ fun PinConfirmDialog(
     }
 
     fun launchBiometricPrompt() {
-        if (context !is FragmentActivity) return
+        val hostActivity = activity ?: return
         error = null
         SecurityGuards.promptBiometric(
-            activity = context,
+            activity = hostActivity,
             title = "Confirm Dr Data Payment",
             subtitle = summaryLabel?.let { lbl ->
                 listOfNotNull(lbl, summaryAmount, summaryRecipient).joinToString(" • ")
             } ?: subtitle,
             onSuccess = onConfirmed,
-            onError = { msg -> error = msg }
+            onError = { msg -> error = msg },
+            onUsePin = {
+                error = null
+                userChosePin = true
+                useFingerprintMode = false
+                keypadVisible = true
+            }
         )
+    }
+
+    LaunchedEffect(canUseBiometrics, useFingerprintMode) {
+        if (canUseBiometrics && useFingerprintMode && !autoPrompted) {
+            autoPrompted = true
+            launchBiometricPrompt()
+        }
     }
 
     Dialog(
@@ -207,6 +250,7 @@ fun PinConfirmDialog(
                             onDismiss = onDismiss,
                             onUsePin = {
                                 error = null
+                                userChosePin = true
                                 useFingerprintMode = false
                                 keypadVisible = true
                             },
@@ -223,6 +267,7 @@ fun PinConfirmDialog(
                             pin = pin,
                             errorMessage = error,
                             canUseBiometrics = canUseBiometrics,
+                            biometricHint = biometricHint,
                             keypadVisible = keypadVisible,
                             onToggleKeypad = { keypadVisible = it },
                             onDigit = { digit ->
@@ -240,7 +285,9 @@ fun PinConfirmDialog(
                             onSubmit = { submitPin() },
                             onUseFingerprint = {
                                 error = null
+                                userChosePin = false
                                 useFingerprintMode = true
+                                launchBiometricPrompt()
                             },
                             onDismiss = onDismiss
                         )
@@ -459,6 +506,7 @@ private fun FingerprintPaymentContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .navigationBarsPadding()
             .padding(horizontal = 20.dp, vertical = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -572,6 +620,7 @@ private fun PinPaymentContent(
     pin: String,
     errorMessage: String?,
     canUseBiometrics: Boolean,
+    biometricHint: String? = null,
     keypadVisible: Boolean,
     onToggleKeypad: (Boolean) -> Unit,
     onDigit: (String) -> Unit,
@@ -589,7 +638,9 @@ private fun PinPaymentContent(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 20.dp),
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 18.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             SheetHeaderRow(
@@ -693,10 +744,12 @@ private fun PinPaymentContent(
                 Text("Verify PIN", fontWeight = FontWeight.Bold, fontSize = 15.sp)
             }
             if (canUseBiometrics) {
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(8.dp))
                 TextButton(
                     onClick = onUseFingerprint,
-                    modifier = Modifier.testTag("use_fingerprint_instead_btn")
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("use_fingerprint_instead_btn")
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Fingerprint,
@@ -710,6 +763,26 @@ private fun PinPaymentContent(
                         color = SheetEmerald,
                         fontWeight = FontWeight.SemiBold,
                         style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+            } else if (!biometricHint.isNullOrBlank()) {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Fingerprint,
+                        contentDescription = null,
+                        tint = SheetMutedText,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = biometricHint,
+                        color = SheetMutedText,
+                        style = MaterialTheme.typography.bodySmall,
+                        textAlign = TextAlign.Center
                     )
                 }
             }

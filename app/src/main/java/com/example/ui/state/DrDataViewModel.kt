@@ -761,7 +761,11 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
     private suspend fun refreshRemoteData(uid: String): Boolean {
         if (!SupabaseService.isLiveConfigured) return true
         val db = activeDb ?: return false
+        var profileBank: String? = null
+        var profileAcctName: String? = null
         SupabaseService.fetchMyProfile(uid).getOrNull()?.let { remote ->
+            profileBank = remote.permanentAccountBank?.takeIf { it.isNotBlank() }
+            profileAcctName = remote.permanentAccountName?.takeIf { it.isNotBlank() }
             val current = db.userProfileDao().getProfile(uid)
             val merged = (current ?: UserProfileEntity(uid, remote.email, remote.fullName ?: "", remote.phone ?: "")).copy(
                 email = remote.email.ifBlank { current?.email.orEmpty() },
@@ -789,12 +793,19 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             )
             db.userProfileDao().upsertProfile(merged)
             val permAcct = remoteUser.permanentAccountNumber?.takeIf { acct -> acct.isNotBlank() && acct != "—" }
-            var resolvedBank = remoteUser.permanentAccountBank?.takeIf { b -> b.isNotBlank() }
-            var resolvedName = remoteUser.permanentAccountName?.takeIf { n -> n.isNotBlank() }
+            var resolvedBank = remoteUser.permanentAccountBank?.takeIf { b -> b.isNotBlank() } ?: profileBank
+            var resolvedName = remoteUser.permanentAccountName?.takeIf { n -> n.isNotBlank() } ?: profileAcctName
             if (permAcct != null && (resolvedBank.isNullOrBlank() || resolvedName.isNullOrBlank())) {
                 val vaDetails = SupabaseService.fetchMyPermanentVirtualAccount(uid, permAcct)
                 if (resolvedBank.isNullOrBlank()) resolvedBank = vaDetails?.bankName
                 if (resolvedName.isNullOrBlank()) resolvedName = vaDetails?.accountName
+            }
+            if (permAcct != null) {
+                if (!resolvedName.isNullOrBlank()) {
+                    secureStorage.savePermanentAccountName(uid, permAcct, resolvedName)
+                } else {
+                    resolvedName = secureStorage.getPermanentAccountName(uid, permAcct)
+                }
             }
             // Single source of truth: public.users controls PIN, permanent account, and read-only history.
             _uiState.update {
@@ -1481,7 +1492,8 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
 
         if (!requireOnline()) return
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            _uiState.update { it.copy(isLoading = true, isPurchasingVtu = true, errorMessage = null) }
+            try {
             val reference = "DRD-${System.currentTimeMillis()}-${(100..999).random()}"
             val cashbackPreview = ProviderCatalog.calculateCashbackFloor(amount, cashbackRate * 100.0)
             val tokenOrDetails = when (serviceType.uppercase()) {
@@ -1545,7 +1557,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 val serviceCheck = (payload["service"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim().orEmpty()
                 if (serviceCheck.isBlank()) {
                     _uiState.update {
-                        it.copy(isLoading = false, errorMessage = "Something went wrong, please try again")
+                        it.copy(isLoading = false, isPurchasingVtu = false, errorMessage = "Something went wrong, please try again")
                     }
                     return@launch
                 }
@@ -1590,6 +1602,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                     _uiState.update {
                         it.copy(
                             isLoading = false,
+                            isPurchasingVtu = false,
                             profile = latestProfile,
                             errorMessage = failureMsg,
                             statusBanner = "Purchase failed",
@@ -1659,6 +1672,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update {
                 it.copy(
                     isLoading = false,
+                    isPurchasingVtu = false,
                     profile = latestProfile,
                     activeReceipt = tx,
                     dailyApiCalls = it.dailyApiCalls + 1,
@@ -1666,6 +1680,9 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
             onComplete()
+            } finally {
+                _uiState.update { it.copy(isPurchasingVtu = false, isLoading = false) }
+            }
         }
     }
 
@@ -1725,6 +1742,11 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 val latestState = _uiState.value
                 val acctNum = latestState.permAccountNumber?.takeIf { it.isNotBlank() }
                     ?: parsed.accountNumber.takeIf { it.isNotBlank() }
+                if (!acctNum.isNullOrBlank() && parsed.hasExplicitAccountName && parsed.accountName.isNotBlank()) {
+                    withContext(Dispatchers.IO) {
+                        secureStorage.savePermanentAccountName(profile.id, acctNum, parsed.accountName)
+                    }
+                }
                 if (!acctNum.isNullOrBlank() && latestState.hasActivePermanentAccount) {
                     val bankLabel = latestState.permBankName?.takeIf { it.isNotBlank() }
                         ?: parsed.bankName.ifBlank { "Dedicated Virtual Account" }

@@ -72,6 +72,7 @@ data class DrDataUiState(
     val stage: AppStage = AppStage.SPLASH,
     val authMode: AuthMode = AuthMode.LOGIN,
     val isLoading: Boolean = false,
+    val isPurchasingVtu: Boolean = false,
     val isSyncingPrices: Boolean = false,
     val isLiveBackend: Boolean = false,
     val statusBanner: String? = null,

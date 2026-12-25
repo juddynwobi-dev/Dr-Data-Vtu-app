@@ -10,9 +10,9 @@
   </tr>
 </table>
 
-- **Current Version:** `16.0.0` (`versionCode = 17`)
+- **Current Version:** `17.0.0` (`versionCode = 18`)
 - **Application ID:** `com.drdata.app`
-- **Support:** `juddynwobi@gmail.com` • `07025070367`
+- **Support:** `juddynwobi@gmail.com` • `07025070367` (WhatsApp & Telegram)
 
 ---
 
@@ -45,12 +45,12 @@
 ```text
 .
 ├── app/                          # Native Android app (Kotlin + Jetpack Compose)
-│   ├── build.gradle.kts          # App config (versionName = "16.0.0", versionCode = 17)
+│   ├── build.gradle.kts          # App config (versionName = "17.0.0", versionCode = 18)
 │   └── src/main/
 │       ├── java/com/example/     # core/, data/, ui/, MainActivity.kt
 │       └── res/                  # Strings, themes, icons, drawables
 ├── web/                          # Companion React + TypeScript + Vite web app
-│   ├── package.json              # version = "16.0.0"
+│   ├── package.json              # version = "17.0.0"
 │   └── src/                      # App.tsx, components/, lib/
 ├── .github/workflows/
 │   └── build-apk.yml             # Automated Android build & GitHub Release workflow
@@ -96,12 +96,12 @@ npm run build
 
 ## Automated Releases (GitHub Actions)
 
-Pushing to any branch or creating a `v*` tag triggers `.github/workflows/build-apk.yml` (**Build & Release Dr Data v16.0.0**), which:
+Pushing to any branch or creating a `v*` tag triggers `.github/workflows/build-apk.yml` (**Build & Release Dr Data v17.0.0**), which:
 
-1. Reads `versionName` from `app/build.gradle.kts` (`16.0.0` → tag `v16.0.0`).
+1. Reads `versionName` from `app/build.gradle.kts` (`17.0.0` → tag `v17.0.0`).
 2. Builds the Android artifacts and generates `SHA256SUMS.txt`:
-   - If `KEYSTORE_BASE64`, `STORE_PASSWORD`, and `KEY_PASSWORD` are configured under **Settings → Secrets and variables → Actions**, it builds and attaches a **signed release APK** (`Dr-Data-v16.0.0.apk`) and **AAB** (`Dr-Data-v16.0.0.aab`).
-   - Otherwise, it builds and attaches an installable **debug APK** (`Dr-Data-v16.0.0-debug.apk`).
+   - If `KEYSTORE_BASE64`, `STORE_PASSWORD`, and `KEY_PASSWORD` are configured under **Settings → Secrets and variables → Actions**, it builds and attaches a **signed release APK** (`Dr-Data-v17.0.0.apk`) and **AAB** (`Dr-Data-v17.0.0.aab`).
+   - Otherwise, it builds and attaches an installable **debug APK** (`Dr-Data-v17.0.0-debug.apk`).
 3. Uploads workflow artifacts and creates/updates the corresponding **GitHub Release**.
 
 ---
@@ -111,4 +111,4 @@ Pushing to any branch or creating a `v*` tag triggers `.github/workflows/build-a
 For help, feedback, or bug reports:
 
 - **Email:** `juddynwobi@gmail.com`
-- **Phone / WhatsApp:** `07025070367`
+- **Phone / WhatsApp / Telegram:** `07025070367`

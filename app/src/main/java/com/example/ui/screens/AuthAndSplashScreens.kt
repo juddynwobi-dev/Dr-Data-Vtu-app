@@ -73,11 +73,11 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.fragment.app.FragmentActivity
 import com.example.R
 import com.example.core.PhoneUtils
 import com.example.core.SecurityGuards
 import com.example.core.SupportInfo
+import com.example.core.findFragmentActivity
 import com.example.ui.components.DrDataLogoMark
 import com.example.ui.components.NetworkDetectedPill
 import com.example.ui.state.AuthMode
@@ -996,6 +996,7 @@ fun AppLockOverlay(
     onLogout: () -> Unit
 ) {
     val context = LocalContext.current
+    val activity = remember(context) { context.findFragmentActivity() }
     var pin by remember { mutableStateOf("") }
 
     Surface(
@@ -1058,11 +1059,11 @@ fun AppLockOverlay(
                     ) {
                         Text("Unlock", fontWeight = FontWeight.Bold)
                     }
-                    if (biometricEnabled && context is FragmentActivity && SecurityGuards.canAuthenticateBiometric(context)) {
+                    if (biometricEnabled && activity != null && SecurityGuards.canAuthenticateBiometric(activity)) {
                         OutlinedButton(
                             onClick = {
                                 SecurityGuards.promptBiometric(
-                                    activity = context,
+                                    activity = activity,
                                     title = "Unlock Dr Data",
                                     subtitle = "Verify your identity",
                                     onSuccess = onUnlockBiometric,

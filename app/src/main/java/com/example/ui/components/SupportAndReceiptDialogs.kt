@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.CheckCircle
@@ -154,7 +155,7 @@ fun CustomerSupportCard(modifier: Modifier = Modifier) {
                 Icon(Icons.Filled.Call, contentDescription = null, tint = BrandPrimary, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Phone & WhatsApp", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Phone, WhatsApp & Telegram", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(SupportInfo.PHONE_DISPLAY, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                 }
                 IconButton(
@@ -189,6 +190,22 @@ fun CustomerSupportCard(modifier: Modifier = Modifier) {
                 Icon(Icons.Filled.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text("Chat on WhatsApp (${SupportInfo.PHONE_DISPLAY})")
+            }
+
+            OutlinedButton(
+                onClick = {
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(SupportInfo.TELEGRAM_URL)))
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("telegram_support_btn"),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Chat on Telegram (${SupportInfo.PHONE_DISPLAY})")
             }
         }
     }
