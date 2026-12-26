@@ -29,11 +29,9 @@ import {
 } from 'lucide-react';
 import {
   calculateCashbackFloor,
-  DEFAULT_FORUM_TOPICS,
   EMPTY_VTU_CATALOG,
   findAirtimeRate,
   parseVtuPricesRows,
-  type ForumTopic,
   type LiveVtuCatalog,
   type TransactionRecord,
 } from './lib/catalog';
@@ -211,7 +209,6 @@ export function App() {
   const [apiKeyError, setApiKeyError] = useState<string | null>(null);
   const [webhookUrl, setWebhookUrl] = useState('');
   const [dailyCalls, setDailyCalls] = useState(0);
-  const [topics, setTopics] = useState<ForumTopic[]>(DEFAULT_FORUM_TOPICS);
   const [activeReceipt, setActiveReceipt] = useState<TransactionRecord | null>(null);
   const [isPurchasingVtu, setIsPurchasingVtu] = useState(false);
   const [headerAvatarFailed, setHeaderAvatarFailed] = useState(false);
@@ -2405,7 +2402,7 @@ export function App() {
               }}
               webhookUrl={webhookUrl}
               dailyCalls={dailyCalls}
-              topics={topics}
+              currentUserId={user.id ?? ''}
               onGenerateKey={async () => {
                 setIsGeneratingApiKey(true);
                 setApiKeyError(null);
@@ -2433,46 +2430,6 @@ export function App() {
                 setWebhookUrl(u);
                 showToast('Webhook URL saved');
               }}
-              onToggleLike={(id) =>
-                setTopics((prev) =>
-                  prev.map((t) =>
-                    t.id === id
-                      ? { ...t, likedByMe: !t.likedByMe, likes: t.likes + (t.likedByMe ? -1 : 1) }
-                      : t
-                  )
-                )
-              }
-              onCreateTopic={(title, category, body) =>
-                setTopics((prev) => [
-                  {
-                    id: crypto.randomUUID(),
-                    title,
-                    category,
-                    author: user.fullName,
-                    body,
-                    likes: 1,
-                    likedByMe: true,
-                    createdAt: 'Just now',
-                    replies: [],
-                  },
-                  ...prev,
-                ])
-              }
-              onAddReply={(topicId, body) =>
-                setTopics((prev) =>
-                  prev.map((t) =>
-                    t.id === topicId
-                      ? {
-                          ...t,
-                          replies: [
-                            ...t.replies,
-                            { id: crypto.randomUUID(), author: user.fullName, body, createdAt: 'Just now' },
-                          ],
-                        }
-                      : t
-                  )
-                )
-              }
               onToast={showToast}
             />
           )}

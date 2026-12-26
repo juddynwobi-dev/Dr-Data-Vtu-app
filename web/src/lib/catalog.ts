@@ -88,15 +88,30 @@ export interface TransactionRecord {
   extraFields?: TransactionExtraField[];
 }
 
+export const FORUM_LIMITS = {
+  titleMin: 3,
+  titleMax: 120,
+  bodyMin: 5,
+  bodyMax: 2000,
+  replyMin: 1,
+  replyMax: 600,
+  reportMin: 5,
+  reportMax: 500,
+} as const;
+
 export interface ForumReply {
   id: string;
+  postId: string;
+  userId: string;
   author: string;
   body: string;
   createdAt: string;
+  isEdited?: boolean;
 }
 
 export interface ForumTopic {
   id: string;
+  userId: string;
   title: string;
   category: string;
   author: string;
@@ -105,7 +120,18 @@ export interface ForumTopic {
   likedByMe?: boolean;
   isPinned?: boolean;
   createdAt: string;
+  isEdited?: boolean;
   replies: ForumReply[];
+}
+
+export interface ForumReport {
+  id: string;
+  targetType: 'post' | 'reply';
+  postId: string;
+  replyId: string | null;
+  reason: string;
+  status: 'open' | 'reviewed' | 'dismissed';
+  createdAt: string;
 }
 
 export const TELECOMS: ProviderBadgeMeta[] = [
@@ -445,37 +471,6 @@ export function findElectricityRate(rates: VariableServiceRate[], disco: string)
     null
   );
 }
-
-export const DEFAULT_FORUM_TOPICS: ForumTopic[] = [
-  {
-    id: 'topic_1',
-    title: 'Welcome to Dr Data Developer Hub & Webhook Best Practices',
-    category: 'Announcements',
-    author: 'Dr Data Core',
-    body: 'Authenticate server-side calls to the Dr Data API with your Bearer API key and verify webhook signatures before crediting customer wallets.',
-    likes: 24,
-    isPinned: true,
-    createdAt: 'Today',
-    replies: [
-      {
-        id: 'r_1',
-        author: 'Tunde A.',
-        body: 'Idempotency on transaction reference made electricity retries super clean.',
-        createdAt: '2h ago',
-      },
-    ],
-  },
-  {
-    id: 'topic_2',
-    title: 'Checking 5-digit prefixes (07025 / 07026) before 4-digit prefixes',
-    category: 'Integrations',
-    author: 'Chidinma O.',
-    body: 'Always normalize +2340 and 00234 numbers to 11-digit local 0xxxxxxxxxx format before matching telecom prefixes.',
-    likes: 15,
-    createdAt: 'Yesterday',
-    replies: [],
-  },
-];
 
 export function badgeFor(code: string): ProviderBadgeMeta {
   const all = [...TELECOMS, ...DISCOS, ...CABLE_PROVIDERS, ...EXAM_PROVIDERS];

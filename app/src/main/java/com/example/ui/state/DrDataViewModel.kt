@@ -29,6 +29,7 @@ import com.example.data.local.TransactionEntity
 import com.example.data.local.UserProfileEntity
 import com.example.data.remote.AuthSessionPayload
 import com.example.data.remote.AuthUserPayload
+import com.example.data.remote.ForumService
 import com.example.data.remote.GatewayException
 import com.example.data.remote.SupabaseService
 import com.example.data.remote.TokenStore
@@ -289,6 +290,12 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 showFundSheet = false,
                 showSupportDialog = false,
                 activeReceipt = null,
+                forumTopics = emptyList(),
+                forumReports = emptyList(),
+                isForumAdmin = false,
+                forumError = null,
+                forumReportsError = null,
+                forumLoadedOnce = false,
                 statusBanner = null,
                 errorMessage = null,
                 infoMessage = SESSION_EXPIRED_MESSAGE
@@ -2791,62 +2798,336 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(webhookUrl = clean, statusBanner = "Webhook URL saved.") }
     }
 
-    fun toggleForumLike(topicId: String) {
-        _uiState.update { state ->
-            state.copy(
-                forumTopics = state.forumTopics.map { t ->
-                    if (t.id == topicId) {
-                        val nextLiked = !t.likedByMe
-                        t.copy(
-                            likedByMe = nextLiked,
-                            likes = (t.likes + if (nextLiked) 1 else -1).coerceAtLeast(0)
-                        )
-                    } else t
+    fun loadForum() {
+        val currentUid = _uiState.value.profile?.id.orEmpty()
+        if (currentUid.isBlank()) {
+            _uiState.update {
+                it.copy(
+                    isLoadingForum = false,
+                    forumTopics = emptyList(),
+                    isForumAdmin = false,
+                    forumError = "Please sign in to access the Community Forum."
+                )
+            }
+            return
+        }
+        if (!requireOnline { msg ->
+                _uiState.update { it.copy(isLoadingForum = false, forumError = msg, forumLoadedOnce = true) }
+            }
+        ) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingForum = true, forumError = null) }
+            val isAdmin = ForumService.checkIsAdmin(currentUid)
+            val postsRes = ForumService.fetchPosts()
+            if (postsRes.isFailure) {
+                _uiState.update {
+                    it.copy(
+                        isLoadingForum = false,
+                        isForumAdmin = isAdmin,
+                        forumError = postsRes.exceptionOrNull()?.message ?: "Could not load forum posts.",
+                        forumLoadedOnce = true
+                    )
                 }
-            )
+                return@launch
+            }
+            val repliesRes = ForumService.fetchReplies()
+            if (repliesRes.isFailure) {
+                _uiState.update {
+                    it.copy(
+                        isLoadingForum = false,
+                        isForumAdmin = isAdmin,
+                        forumError = repliesRes.exceptionOrNull()?.message ?: "Could not load replies.",
+                        forumLoadedOnce = true
+                    )
+                }
+                return@launch
+            }
+            val likesRes = ForumService.fetchLikes()
+            if (likesRes.isFailure) {
+                _uiState.update {
+                    it.copy(
+                        isLoadingForum = false,
+                        isForumAdmin = isAdmin,
+                        forumError = likesRes.exceptionOrNull()?.message ?: "Could not load likes.",
+                        forumLoadedOnce = true
+                    )
+                }
+                return@launch
+            }
+
+            val repliesByPost = repliesRes.getOrThrow().groupBy { it.postId }.mapValues { (_, list) ->
+                list.map { r ->
+                    ForumReply(
+                        id = r.id,
+                        postId = r.postId,
+                        userId = r.userId,
+                        author = r.authorName,
+                        body = r.body,
+                        createdAt = ForumService.formatTimestamp(r.createdAtIso),
+                        isEdited = !r.updatedAtIso.isNullOrBlank() && r.updatedAtIso != r.createdAtIso
+                    )
+                }
+            }
+            val likesByPost = likesRes.getOrThrow().groupBy { it.postId }
+
+            val topics = postsRes.getOrThrow().map { p ->
+                val postLikes = likesByPost[p.id].orEmpty()
+                ForumTopic(
+                    id = p.id,
+                    userId = p.userId,
+                    title = p.title,
+                    category = p.category,
+                    author = p.authorName,
+                    body = p.body,
+                    likes = postLikes.size,
+                    likedByMe = postLikes.any { it.userId == currentUid },
+                    isPinned = p.isPinned,
+                    createdAt = ForumService.formatTimestamp(p.createdAtIso),
+                    isEdited = !p.updatedAtIso.isNullOrBlank() && p.updatedAtIso != p.createdAtIso,
+                    replies = repliesByPost[p.id].orEmpty()
+                )
+            }
+
+            _uiState.update {
+                it.copy(
+                    isLoadingForum = false,
+                    isForumAdmin = isAdmin,
+                    forumTopics = topics,
+                    forumError = null,
+                    forumLoadedOnce = true
+                )
+            }
+            if (isAdmin) {
+                loadForumReports()
+            }
+        }
+    }
+
+    fun toggleForumLike(topicId: String) {
+        val currentUid = _uiState.value.profile?.id.orEmpty()
+        if (currentUid.isBlank()) return
+        val topic = _uiState.value.forumTopics.firstOrNull { it.id == topicId } ?: return
+        if (!requireOnline()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmittingForum = true) }
+            val res = if (topic.likedByMe) {
+                ForumService.removeLike(topicId, currentUid)
+            } else {
+                ForumService.addLike(topicId)
+            }
+            _uiState.update { it.copy(isSubmittingForum = false) }
+            if (res.isFailure) {
+                _uiState.update { it.copy(errorMessage = res.exceptionOrNull()?.message ?: "Could not update like.") }
+                return@launch
+            }
+            loadForum()
         }
     }
 
     fun createForumTopic(title: String, category: String, body: String) {
-        if (title.isBlank() || body.isBlank()) {
-            _uiState.update { it.copy(errorMessage = "Topic title and message are required.") }
+        val cleanTitle = title.trim()
+        val cleanBody = body.trim()
+        if (cleanTitle.length !in ForumLimits.TITLE_MIN..ForumLimits.TITLE_MAX) {
+            _uiState.update { it.copy(errorMessage = "Title must be ${ForumLimits.TITLE_MIN}–${ForumLimits.TITLE_MAX} characters.") }
             return
         }
-        val author = _uiState.value.profile?.fullName?.ifBlank { "Developer" } ?: "Developer"
-        val topic = ForumTopic(
-            id = "topic_${System.currentTimeMillis()}",
-            title = title.trim(),
-            category = category,
-            author = author,
-            body = body.trim(),
-            likes = 1,
-            likedByMe = true,
-            isPinned = false,
-            createdAt = "Just now"
-        )
-        _uiState.update { state ->
-            state.copy(
-                forumTopics = listOf(topic) + state.forumTopics,
-                statusBanner = "Topic posted to Dev Forum."
-            )
+        if (cleanBody.length !in ForumLimits.BODY_MIN..ForumLimits.BODY_MAX) {
+            _uiState.update { it.copy(errorMessage = "Message must be ${ForumLimits.BODY_MIN}–${ForumLimits.BODY_MAX} characters.") }
+            return
+        }
+        if (!requireOnline()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmittingForum = true, errorMessage = null) }
+            val res = ForumService.createPost(cleanTitle, category, cleanBody)
+            _uiState.update { it.copy(isSubmittingForum = false) }
+            if (res.isFailure) {
+                val msg = res.exceptionOrNull()?.message ?: "Could not publish post."
+                _uiState.update { it.copy(errorMessage = msg, forumError = msg) }
+                return@launch
+            }
+            _uiState.update { it.copy(statusBanner = "Topic posted to Community Forum.") }
+            loadForum()
+        }
+    }
+
+    fun updateForumTopic(postId: String, title: String, category: String, body: String) {
+        val cleanTitle = title.trim()
+        val cleanBody = body.trim()
+        if (cleanTitle.length !in ForumLimits.TITLE_MIN..ForumLimits.TITLE_MAX) {
+            _uiState.update { it.copy(errorMessage = "Title must be ${ForumLimits.TITLE_MIN}–${ForumLimits.TITLE_MAX} characters.") }
+            return
+        }
+        if (cleanBody.length !in ForumLimits.BODY_MIN..ForumLimits.BODY_MAX) {
+            _uiState.update { it.copy(errorMessage = "Message must be ${ForumLimits.BODY_MIN}–${ForumLimits.BODY_MAX} characters.") }
+            return
+        }
+        if (!requireOnline()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmittingForum = true, errorMessage = null) }
+            val res = ForumService.updatePost(postId, cleanTitle, category, cleanBody)
+            _uiState.update { it.copy(isSubmittingForum = false) }
+            if (res.isFailure) {
+                _uiState.update { it.copy(errorMessage = res.exceptionOrNull()?.message ?: "Could not update post.") }
+                return@launch
+            }
+            _uiState.update { it.copy(statusBanner = "Post updated.") }
+            loadForum()
+        }
+    }
+
+    fun deleteForumTopic(postId: String) {
+        if (!requireOnline()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmittingForum = true, errorMessage = null) }
+            val res = ForumService.deletePost(postId)
+            _uiState.update { it.copy(isSubmittingForum = false) }
+            if (res.isFailure) {
+                _uiState.update { it.copy(errorMessage = res.exceptionOrNull()?.message ?: "Could not delete post.") }
+                return@launch
+            }
+            _uiState.update { it.copy(statusBanner = "Post deleted.") }
+            loadForum()
+        }
+    }
+
+    fun toggleForumPin(postId: String, pinned: Boolean) {
+        if (!requireOnline()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmittingForum = true, errorMessage = null) }
+            val res = ForumService.setPostPinned(postId, pinned)
+            _uiState.update { it.copy(isSubmittingForum = false) }
+            if (res.isFailure) {
+                _uiState.update { it.copy(errorMessage = res.exceptionOrNull()?.message ?: "Only an admin can pin or unpin posts.") }
+                return@launch
+            }
+            _uiState.update { it.copy(statusBanner = if (pinned) "Post pinned." else "Post unpinned.") }
+            loadForum()
         }
     }
 
     fun addForumReply(topicId: String, text: String) {
-        if (text.isBlank()) return
-        val author = _uiState.value.profile?.fullName?.ifBlank { "Developer" } ?: "Developer"
-        val reply = ForumReply(
-            id = "reply_${System.currentTimeMillis()}",
-            author = author,
-            body = text.trim(),
-            createdAt = "Just now"
-        )
-        _uiState.update { state ->
-            state.copy(
-                forumTopics = state.forumTopics.map { t ->
-                    if (t.id == topicId) t.copy(replies = t.replies + reply) else t
+        val clean = text.trim()
+        if (clean.length !in ForumLimits.REPLY_MIN..ForumLimits.REPLY_MAX) {
+            _uiState.update { it.copy(errorMessage = "Reply must be ${ForumLimits.REPLY_MIN}–${ForumLimits.REPLY_MAX} characters.") }
+            return
+        }
+        if (!requireOnline()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmittingForum = true, errorMessage = null) }
+            val res = ForumService.createReply(topicId, clean)
+            _uiState.update { it.copy(isSubmittingForum = false) }
+            if (res.isFailure) {
+                _uiState.update { it.copy(errorMessage = res.exceptionOrNull()?.message ?: "Could not post reply.") }
+                return@launch
+            }
+            loadForum()
+        }
+    }
+
+    fun updateForumReply(replyId: String, text: String) {
+        val clean = text.trim()
+        if (clean.length !in ForumLimits.REPLY_MIN..ForumLimits.REPLY_MAX) {
+            _uiState.update { it.copy(errorMessage = "Reply must be ${ForumLimits.REPLY_MIN}–${ForumLimits.REPLY_MAX} characters.") }
+            return
+        }
+        if (!requireOnline()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmittingForum = true, errorMessage = null) }
+            val res = ForumService.updateReply(replyId, clean)
+            _uiState.update { it.copy(isSubmittingForum = false) }
+            if (res.isFailure) {
+                _uiState.update { it.copy(errorMessage = res.exceptionOrNull()?.message ?: "Could not update reply.") }
+                return@launch
+            }
+            _uiState.update { it.copy(statusBanner = "Reply updated.") }
+            loadForum()
+        }
+    }
+
+    fun deleteForumReply(replyId: String) {
+        if (!requireOnline()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmittingForum = true, errorMessage = null) }
+            val res = ForumService.deleteReply(replyId)
+            _uiState.update { it.copy(isSubmittingForum = false) }
+            if (res.isFailure) {
+                _uiState.update { it.copy(errorMessage = res.exceptionOrNull()?.message ?: "Could not delete reply.") }
+                return@launch
+            }
+            _uiState.update { it.copy(statusBanner = "Reply deleted.") }
+            loadForum()
+        }
+    }
+
+    fun reportForumContent(targetType: String, postId: String, replyId: String?, reason: String) {
+        val clean = reason.trim()
+        if (clean.length !in ForumLimits.REPORT_MIN..ForumLimits.REPORT_MAX) {
+            _uiState.update { it.copy(errorMessage = "Reason must be ${ForumLimits.REPORT_MIN}–${ForumLimits.REPORT_MAX} characters.") }
+            return
+        }
+        if (!requireOnline()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmittingForum = true, errorMessage = null) }
+            val res = ForumService.submitReport(targetType, postId, replyId, clean)
+            _uiState.update { it.copy(isSubmittingForum = false) }
+            if (res.isFailure) {
+                _uiState.update { it.copy(errorMessage = res.exceptionOrNull()?.message ?: "Could not submit report.") }
+                return@launch
+            }
+            _uiState.update { it.copy(statusBanner = "Report submitted for admin review.") }
+            if (_uiState.value.isForumAdmin) {
+                loadForumReports()
+            }
+        }
+    }
+
+    fun loadForumReports() {
+        if (!requireOnline { msg ->
+                _uiState.update { it.copy(isLoadingForumReports = false, forumReportsError = msg) }
+            }
+        ) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingForumReports = true, forumReportsError = null) }
+            val res = ForumService.fetchReports()
+            if (res.isFailure) {
+                _uiState.update {
+                    it.copy(
+                        isLoadingForumReports = false,
+                        forumReportsError = res.exceptionOrNull()?.message ?: "Could not load reports."
+                    )
                 }
-            )
+                return@launch
+            }
+            val mapped = res.getOrThrow().map { r ->
+                ForumReport(
+                    id = r.id,
+                    targetType = r.targetType,
+                    postId = r.postId,
+                    replyId = r.replyId,
+                    reason = r.reason,
+                    status = r.status,
+                    createdAt = ForumService.formatTimestamp(r.createdAtIso)
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    isLoadingForumReports = false,
+                    forumReports = mapped,
+                    forumReportsError = null
+                )
+            }
+        }
+    }
+
+    fun updateForumReportStatus(reportId: String, status: String) {
+        if (!requireOnline()) return
+        viewModelScope.launch {
+            val res = ForumService.updateReportStatus(reportId, status)
+            if (res.isFailure) {
+                _uiState.update { it.copy(errorMessage = res.exceptionOrNull()?.message ?: "Could not update report.") }
+                return@launch
+            }
+            loadForumReports()
         }
     }
 

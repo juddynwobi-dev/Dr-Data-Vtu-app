@@ -18,15 +18,30 @@ data class AppNotification(
     val isRead: Boolean = false
 )
 
+object ForumLimits {
+    const val TITLE_MIN = 3
+    const val TITLE_MAX = 120
+    const val BODY_MIN = 5
+    const val BODY_MAX = 2000
+    const val REPLY_MIN = 1
+    const val REPLY_MAX = 600
+    const val REPORT_MIN = 5
+    const val REPORT_MAX = 500
+}
+
 data class ForumReply(
     val id: String,
+    val postId: String = "",
+    val userId: String = "",
     val author: String,
     val body: String,
-    val createdAt: String
+    val createdAt: String,
+    val isEdited: Boolean = false
 )
 
 data class ForumTopic(
     val id: String,
+    val userId: String = "",
     val title: String,
     val category: String,
     val author: String,
@@ -35,7 +50,18 @@ data class ForumTopic(
     val likedByMe: Boolean = false,
     val isPinned: Boolean = false,
     val createdAt: String,
+    val isEdited: Boolean = false,
     val replies: List<ForumReply> = emptyList()
+)
+
+data class ForumReport(
+    val id: String,
+    val targetType: String,
+    val postId: String,
+    val replyId: String?,
+    val reason: String,
+    val status: String,
+    val createdAt: String
 )
 
 enum class AppStage {
@@ -108,7 +134,15 @@ data class DrDataUiState(
     val webhookUrl: String = "",
     val dailyApiCalls: Int = 0,
     val rateLimitPerMin: Int = 120,
-    val forumTopics: List<ForumTopic> = defaultForumTopics(),
+    val forumTopics: List<ForumTopic> = emptyList(),
+    val forumReports: List<ForumReport> = emptyList(),
+    val isLoadingForum: Boolean = false,
+    val isSubmittingForum: Boolean = false,
+    val isForumAdmin: Boolean = false,
+    val forumError: String? = null,
+    val forumReportsError: String? = null,
+    val isLoadingForumReports: Boolean = false,
+    val forumLoadedOnce: Boolean = false,
     val activeForumCategory: String = "All",
     val lastPriceSyncLabel: String = "Loading live prices...",
     val pendingOtpEmail: String = "",
@@ -174,46 +208,3 @@ data class DrDataUiState(
             transactions.filter { it.serviceType.equals(selectedTxFilter.key, ignoreCase = true) }
         }
 }
-
-fun defaultForumTopics(): List<ForumTopic> = listOf(
-    ForumTopic(
-        id = "topic_1",
-        title = "Welcome to Dr Data Developer Hub & Webhook Best Practices",
-        category = "Announcements",
-        author = "Dr Data Core",
-        body = "Use your Bearer API key from this hub to authenticate server-side calls to Gsubz-VTU-Services and verify HMAC webhook signatures before crediting customers.",
-        likes = 24,
-        isPinned = true,
-        createdAt = "Today",
-        replies = listOf(
-            ForumReply(
-                id = "r_1",
-                author = "Tunde A.",
-                body = "Thanks! Idempotency keys on reference made retrying electricity orders completely safe.",
-                createdAt = "2h ago"
-            )
-        )
-    ),
-    ForumTopic(
-        id = "topic_2",
-        title = "Auto-detecting ported vs 07025 / 07026 MTN lines",
-        category = "Integrations",
-        author = "Chidinma O.",
-        body = "Remember to check 5-digit prefixes (07025, 07026) before 4-digit prefixes when normalizing +2340 and 00234 numbers.",
-        likes = 15,
-        isPinned = false,
-        createdAt = "Yesterday",
-        replies = emptyList()
-    ),
-    ForumTopic(
-        id = "topic_3",
-        title = "Handling DisCo meter validation timeouts gracefully",
-        category = "Troubleshooting",
-        author = "Ibrahim M.",
-        body = "Cache validated meter names for 5 minutes and show a clear retry CTA whenever a DisCo gateway returns pending.",
-        likes = 9,
-        isPinned = false,
-        createdAt = "2d ago",
-        replies = emptyList()
-    )
-)

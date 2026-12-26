@@ -1,0 +1,1 @@
+{"root":["./src/App.tsx","./src/main.tsx","./src/components/Badges.tsx","./src/components/ForumPanel.tsx","./src/components/Modals.tsx","./src/components/OtpCodeForm.tsx","./src/components/ServiceViews.tsx","./src/lib/catalog.ts","./src/lib/forum.ts","./src/lib/gateway.ts","./src/lib/phone.ts"],"version":"5.9.3"}

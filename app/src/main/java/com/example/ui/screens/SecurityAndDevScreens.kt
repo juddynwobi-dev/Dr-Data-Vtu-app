@@ -98,12 +98,22 @@ import com.example.data.remote.EdgeFunctions
 import com.example.data.remote.SupabaseService
 import com.example.ui.components.ChangePinDialog
 import com.example.ui.components.CustomerSupportCard
+import com.example.ui.components.ForumEditReplyDialog
+import com.example.ui.components.ForumEmptyCard
+import com.example.ui.components.ForumErrorCard
+import com.example.ui.components.ForumHeaderCard
+import com.example.ui.components.ForumLoadingCard
+import com.example.ui.components.ForumPostEditorDialog
+import com.example.ui.components.ForumReportDialog
+import com.example.ui.components.ForumReportsReviewDialog
+import com.example.ui.components.ForumTopicCard
 import com.example.ui.components.NetworkCircleLogo
 import com.example.ui.components.UpdateProfilePictureSheet
 import com.example.ui.components.avatarInitialsBrush
 import com.example.ui.components.copyText
 import com.example.ui.components.rememberAvatarPickerActions
 import com.example.ui.state.DrDataUiState
+import com.example.ui.state.ForumReply
 import com.example.ui.state.ForumTopic
 import com.example.ui.theme.AvatarEmerald
 import com.example.ui.theme.StatusSuccess
@@ -931,9 +941,18 @@ fun DevForumScreen(
     onShowMessage: (String) -> Unit,
     onSaveWebhook: (String) -> Unit,
     onSelectCategory: (String) -> Unit,
+    onLoadForum: () -> Unit,
     onToggleLike: (String) -> Unit,
     onCreateTopic: (title: String, category: String, body: String) -> Unit,
-    onAddReply: (topicId: String, text: String) -> Unit
+    onUpdateTopic: (postId: String, title: String, category: String, body: String) -> Unit,
+    onDeleteTopic: (postId: String) -> Unit,
+    onTogglePin: (postId: String, pinned: Boolean) -> Unit,
+    onAddReply: (topicId: String, text: String) -> Unit,
+    onUpdateReply: (replyId: String, text: String) -> Unit,
+    onDeleteReply: (replyId: String) -> Unit,
+    onReportContent: (targetType: String, postId: String, replyId: String?, reason: String) -> Unit,
+    onLoadReports: () -> Unit,
+    onUpdateReportStatus: (reportId: String, status: String) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -946,10 +965,20 @@ fun DevForumScreen(
     var isRevealingKey by remember { mutableStateOf(false) }
     var localKeyError by remember { mutableStateOf<String?>(null) }
     var showNewTopic by remember { mutableStateOf(false) }
+    var editingTopic by remember { mutableStateOf<ForumTopic?>(null) }
+    var editingReply by remember { mutableStateOf<ForumReply?>(null) }
+    var pendingDeleteTopic by remember { mutableStateOf<ForumTopic?>(null) }
+    var pendingDeleteReply by remember { mutableStateOf<ForumReply?>(null) }
+    var pendingReport by remember { mutableStateOf<Triple<String, String, String?>?>(null) }
+    var showReportsDialog by remember { mutableStateOf(false) }
+    val currentUserId = state.profile?.id.orEmpty()
     val categories = listOf("All", "Announcements", "Integrations", "Troubleshooting", "General")
     val filteredTopics = remember(state.forumTopics, state.activeForumCategory) {
         if (state.activeForumCategory == "All") state.forumTopics
         else state.forumTopics.filter { it.category == state.activeForumCategory }
+    }
+    val openReportsCount = remember(state.forumReports) {
+        state.forumReports.count { it.status == "open" }
     }
 
     suspend fun loadApiKeyCard() {
@@ -998,6 +1027,7 @@ fun DevForumScreen(
     }
 
     LaunchedEffect(Unit) {
+        onLoadForum()
         loadApiKeyCard()
     }
 
@@ -1347,27 +1377,72 @@ fun DevForumScreen(
             }
         }
 
-        // Forum Category Chips
+        // Community Forum Header & Filter Chips
         item {
-            Text("Community Forum", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(8.dp))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(categories) { cat ->
-                    FilterChip(
-                        selected = state.activeForumCategory == cat,
-                        onClick = { onSelectCategory(cat) },
-                        label = { Text(cat) }
+            ForumHeaderCard(
+                categories = categories,
+                selectedCategory = state.activeForumCategory,
+                isAdmin = state.isForumAdmin,
+                isLoading = state.isLoadingForum,
+                openReportsCount = openReportsCount,
+                onSelectCategory = onSelectCategory,
+                onRefresh = onLoadForum,
+                onNewPost = { showNewTopic = true },
+                onOpenReports = {
+                    showReportsDialog = true
+                    onLoadReports()
+                }
+            )
+        }
+
+        when {
+            state.isLoadingForum && state.forumTopics.isEmpty() -> {
+                item { ForumLoadingCard() }
+            }
+            !state.forumError.isNullOrBlank() && state.forumTopics.isEmpty() -> {
+                item {
+                    ForumErrorCard(
+                        message = state.forumError,
+                        onRetry = onLoadForum
                     )
                 }
             }
-        }
-
-        items(filteredTopics, key = { it.id }) { topic ->
-            ForumTopicCard(
-                topic = topic,
-                onLike = { onToggleLike(topic.id) },
-                onReply = { text -> onAddReply(topic.id, text) }
-            )
+            filteredTopics.isEmpty() -> {
+                item {
+                    ForumEmptyCard(
+                        category = state.activeForumCategory,
+                        canPost = state.activeForumCategory != "Announcements" || state.isForumAdmin,
+                        onNewPost = { showNewTopic = true }
+                    )
+                }
+            }
+            else -> {
+                if (!state.forumError.isNullOrBlank()) {
+                    item {
+                        ForumErrorCard(
+                            message = state.forumError,
+                            onRetry = onLoadForum
+                        )
+                    }
+                }
+                items(filteredTopics, key = { it.id }) { topic ->
+                    ForumTopicCard(
+                        topic = topic,
+                        currentUserId = currentUserId,
+                        isAdmin = state.isForumAdmin,
+                        isSubmitting = state.isSubmittingForum,
+                        onLike = { onToggleLike(topic.id) },
+                        onReply = { text -> onAddReply(topic.id, text) },
+                        onEditPost = { editingTopic = topic },
+                        onDeletePost = { pendingDeleteTopic = topic },
+                        onTogglePin = { onTogglePin(topic.id, !topic.isPinned) },
+                        onReportPost = { pendingReport = Triple("post", topic.id, null) },
+                        onEditReply = { reply -> editingReply = reply },
+                        onDeleteReply = { reply -> pendingDeleteReply = reply },
+                        onReportReply = { reply -> pendingReport = Triple("reply", topic.id, reply.id) }
+                    )
+                }
+            }
         }
     }
 
@@ -1391,27 +1466,103 @@ fun DevForumScreen(
     }
 
     if (showNewTopic) {
-        var title by remember { mutableStateOf("") }
-        var body by remember { mutableStateOf("") }
-        var category by remember { mutableStateOf("Integrations") }
-        AlertDialog(
-            onDismissRequest = { showNewTopic = false },
-            title = { Text("New Forum Topic") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(listOf("Integrations", "Troubleshooting", "General")) { c ->
-                            FilterChip(selected = category == c, onClick = { category = c }, label = { Text(c) })
-                        }
-                    }
-                    OutlinedTextField(value = body, onValueChange = { body = it }, label = { Text("Message") }, minLines = 3, modifier = Modifier.fillMaxWidth())
-                }
-            },
-            dismissButton = { TextButton(onClick = { showNewTopic = false }) { Text("Cancel") } },
-            confirmButton = {
-                Button(onClick = { onCreateTopic(title, category, body); showNewTopic = false }) { Text("Publish") }
+        ForumPostEditorDialog(
+            isEditing = false,
+            initialCategory = if (state.activeForumCategory == "All") "Integrations" else state.activeForumCategory,
+            isAdmin = state.isForumAdmin,
+            isSubmitting = state.isSubmittingForum,
+            onDismiss = { showNewTopic = false },
+            onSubmit = { title, category, body ->
+                onCreateTopic(title, category, body)
+                showNewTopic = false
             }
+        )
+    }
+
+    editingTopic?.let { topic ->
+        ForumPostEditorDialog(
+            isEditing = true,
+            initialTitle = topic.title,
+            initialCategory = topic.category,
+            initialBody = topic.body,
+            isAdmin = state.isForumAdmin,
+            isSubmitting = state.isSubmittingForum,
+            onDismiss = { editingTopic = null },
+            onSubmit = { title, category, body ->
+                onUpdateTopic(topic.id, title, category, body)
+                editingTopic = null
+            }
+        )
+    }
+
+    editingReply?.let { reply ->
+        ForumEditReplyDialog(
+            initialBody = reply.body,
+            isSubmitting = state.isSubmittingForum,
+            onDismiss = { editingReply = null },
+            onSave = { updatedBody ->
+                onUpdateReply(reply.id, updatedBody)
+                editingReply = null
+            }
+        )
+    }
+
+    pendingDeleteTopic?.let { topic ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteTopic = null },
+            title = { Text("Delete this post?") },
+            text = { Text("This will remove the post and all of its replies. This action cannot be undone.") },
+            dismissButton = { TextButton(onClick = { pendingDeleteTopic = null }) { Text("Cancel") } },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    onClick = {
+                        onDeleteTopic(topic.id)
+                        pendingDeleteTopic = null
+                    }
+                ) { Text("Delete") }
+            }
+        )
+    }
+
+    pendingDeleteReply?.let { reply ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteReply = null },
+            title = { Text("Delete this reply?") },
+            text = { Text("This action cannot be undone.") },
+            dismissButton = { TextButton(onClick = { pendingDeleteReply = null }) { Text("Cancel") } },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    onClick = {
+                        onDeleteReply(reply.id)
+                        pendingDeleteReply = null
+                    }
+                ) { Text("Delete") }
+            }
+        )
+    }
+
+    pendingReport?.let { (targetType, postId, replyId) ->
+        ForumReportDialog(
+            targetLabel = if (targetType == "reply") "Reply" else "Post",
+            isSubmitting = state.isSubmittingForum,
+            onDismiss = { pendingReport = null },
+            onSubmit = { reason ->
+                onReportContent(targetType, postId, replyId, reason)
+                pendingReport = null
+            }
+        )
+    }
+
+    if (showReportsDialog && state.isForumAdmin) {
+        ForumReportsReviewDialog(
+            reports = state.forumReports,
+            isLoading = state.isLoadingForumReports,
+            error = state.forumReportsError,
+            onRetry = onLoadReports,
+            onUpdateStatus = onUpdateReportStatus,
+            onDismiss = { showReportsDialog = false }
         )
     }
 }
@@ -1426,88 +1577,6 @@ private fun StatChipCard(label: String, value: String, modifier: Modifier = Modi
         Column(modifier = Modifier.padding(12.dp)) {
             Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-        }
-    }
-}
-
-@Composable
-private fun ForumTopicCard(
-    topic: ForumTopic,
-    onLike: () -> Unit,
-    onReply: (String) -> Unit
-) {
-    var replyText by remember { mutableStateOf("") }
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-    ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (topic.isPinned) {
-                    Icon(Icons.Filled.PushPin, contentDescription = "Pinned", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-                }
-                Surface(shape = RoundedCornerShape(999.dp), color = MaterialTheme.colorScheme.primaryContainer) {
-                    Text(
-                        topic.category,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                    )
-                }
-                Spacer(Modifier.weight(1f))
-                Text(topic.createdAt, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Text(topic.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            Text(topic.body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("by ${topic.author}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                IconButton(onClick = onLike) {
-                    Icon(
-                        imageVector = if (topic.likedByMe) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                        contentDescription = "Like topic",
-                        tint = if (topic.likedByMe) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                Text("${topic.likes}", style = MaterialTheme.typography.labelMedium)
-            }
-            topic.replies.forEach { r ->
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth().padding(8.dp)) {
-                        Text("${r.author} • ${r.createdAt}", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
-                        Text(r.body, style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            }
-            OutlinedTextField(
-                value = replyText,
-                onValueChange = { replyText = it },
-                placeholder = { Text("Write a reply...") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = {
-                    if (replyText.isNotBlank()) {
-                        onReply(replyText)
-                        replyText = ""
-                    }
-                }),
-                trailingIcon = {
-                    IconButton(onClick = {
-                        if (replyText.isNotBlank()) {
-                            onReply(replyText)
-                            replyText = ""
-                        }
-                    }) {
-                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send reply", modifier = Modifier.size(18.dp))
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp)
-            )
         }
     }
 }

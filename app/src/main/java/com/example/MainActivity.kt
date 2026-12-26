@@ -370,9 +370,18 @@ private fun DrDataRoot(viewModel: DrDataViewModel) {
                                     onShowMessage = viewModel::showInfoMessage,
                                     onSaveWebhook = viewModel::saveWebhookUrl,
                                     onSelectCategory = viewModel::selectForumCategory,
+                                    onLoadForum = viewModel::loadForum,
                                     onToggleLike = viewModel::toggleForumLike,
                                     onCreateTopic = viewModel::createForumTopic,
-                                    onAddReply = viewModel::addForumReply
+                                    onUpdateTopic = viewModel::updateForumTopic,
+                                    onDeleteTopic = viewModel::deleteForumTopic,
+                                    onTogglePin = viewModel::toggleForumPin,
+                                    onAddReply = viewModel::addForumReply,
+                                    onUpdateReply = viewModel::updateForumReply,
+                                    onDeleteReply = viewModel::deleteForumReply,
+                                    onReportContent = viewModel::reportForumContent,
+                                    onLoadReports = viewModel::loadForumReports,
+                                    onUpdateReportStatus = viewModel::updateForumReportStatus
                                 )
                             }
                             composable<RouteSecurity> {
