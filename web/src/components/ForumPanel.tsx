@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Flag,
   Heart,
@@ -6,6 +6,7 @@ import {
   Pencil,
   Pin,
   RefreshCw,
+  Reply,
   Send,
   Trash2,
   X,
@@ -133,6 +134,44 @@ function renderLinkifiedText(text: string): React.ReactNode {
   return nodes;
 }
 
+interface ReplyTarget {
+  author: string;
+  snippet: string;
+}
+
+interface ParsedQuotedReply {
+  quoteAuthor: string | null;
+  quoteSnippet: string | null;
+  messageBody: string;
+}
+
+const FORUM_QUOTE_REGEX = /^> ([^:\n]{1,80}): ([^\n]{1,120})\n([\s\S]*)$/;
+
+function buildQuoteSnippet(text: string): string {
+  return text.replace(/\s+/g, ' ').trim().slice(0, 70);
+}
+
+function formatQuotedReply(target: ReplyTarget, message: string): string {
+  const cleanAuthor = target.author.replace(/[:\r\n]+/g, ' ').trim().slice(0, 80) || 'Member';
+  const cleanSnippet = buildQuoteSnippet(target.snippet);
+  const prefix = `> ${cleanAuthor}: ${cleanSnippet}\n`;
+  const maxMessage = FORUM_LIMITS.replyMax - prefix.length;
+  if (cleanSnippet && maxMessage >= FORUM_LIMITS.replyMin && message.length <= maxMessage) {
+    return prefix + message;
+  }
+  return message;
+}
+
+function parseQuotedReply(body: string): ParsedQuotedReply {
+  const match = FORUM_QUOTE_REGEX.exec(body);
+  if (!match) return { quoteAuthor: null, quoteSnippet: null, messageBody: body };
+  return {
+    quoteAuthor: match[1].trim(),
+    quoteSnippet: match[2].trim(),
+    messageBody: match[3],
+  };
+}
+
 export const ForumPanel: React.FC<{
   currentUserId: string;
   currentUserAvatarUrl?: string;
@@ -151,8 +190,29 @@ export const ForumPanel: React.FC<{
   const [postCategory, setPostCategory] = useState('Integrations');
   const [body, setBody] = useState('');
 
-  // Reply drafts
+  // Message/reply drafts and long-press Reply menu state
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const [replyTargets, setReplyTargets] = useState<Record<string, ReplyTarget | null>>({});
+  const [openMenuKey, setOpenMenuKey] = useState<string | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const composerRefs = useRef<Record<string, HTMLInputElement | null>>({});
+
+  const clearLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  };
+
+  const startLongPress = (menuKey: string) => {
+    clearLongPress();
+    longPressTimerRef.current = window.setTimeout(() => {
+      setOpenMenuKey(menuKey);
+      longPressTimerRef.current = null;
+    }, 450);
+  };
+
+  useEffect(() => () => clearLongPress(), []);
 
   // Edit post modal
   const [editingPost, setEditingPost] = useState<ForumTopic | null>(null);
@@ -303,14 +363,25 @@ export const ForumPanel: React.FC<{
   const handleAddReply = async (postId: string) => {
     const val = (replyDrafts[postId] ?? '').trim();
     if (val.length < FORUM_LIMITS.replyMin || val.length > FORUM_LIMITS.replyMax) {
-      return onToast(`Reply must be ${FORUM_LIMITS.replyMin}–${FORUM_LIMITS.replyMax} characters.`);
+      return onToast(`Message must be ${FORUM_LIMITS.replyMin}–${FORUM_LIMITS.replyMax} characters.`);
     }
+    const target = replyTargets[postId] ?? null;
+    const payload = target ? formatQuotedReply(target, val) : val;
     setIsBusy(true);
-    const res = await createForumReply(postId, val);
+    const res = await createForumReply(postId, payload);
     setIsBusy(false);
-    if (!res.ok) return onToast(res.error ?? 'Could not post reply.');
+    if (!res.ok) return onToast(res.error ?? 'Could not send message.');
     setReplyDrafts((prev) => ({ ...prev, [postId]: '' }));
+    setReplyTargets((prev) => ({ ...prev, [postId]: null }));
     await loadForum();
+  };
+
+  const activateReplyTarget = (postId: string, target: ReplyTarget) => {
+    setOpenMenuKey(null);
+    setReplyTargets((prev) => ({ ...prev, [postId]: target }));
+    window.setTimeout(() => {
+      composerRefs.current[postId]?.focus();
+    }, 0);
   };
 
   const handleSaveEditReply = async (e: React.FormEvent) => {
@@ -481,37 +552,71 @@ export const ForumPanel: React.FC<{
             const isOwner = Boolean(currentUserId && t.userId === currentUserId);
             const canDelete = isOwner || isAdmin;
             const draft = replyDrafts[t.id] ?? '';
+            const activeTarget = replyTargets[t.id] ?? null;
+            const postMenuKey = `post:${t.id}`;
             return (
               <div
                 key={t.id}
                 className="rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-5 space-y-3"
               >
-                <div className="flex items-center gap-2.5">
-                  <ForumAvatar
-                    name={t.author}
-                    avatarUrl={isOwner ? currentUserAvatarUrl : null}
-                    sizeClass="w-9 h-9"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="text-xs font-semibold truncate">{t.author}</div>
-                    <div className="text-[11px] text-slate-400">
-                      {t.isEdited ? `${t.createdAt} • edited` : t.createdAt}
+                <div
+                  className="relative space-y-2.5 select-text"
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setOpenMenuKey(postMenuKey);
+                  }}
+                  onTouchStart={() => startLongPress(postMenuKey)}
+                  onTouchEnd={clearLongPress}
+                  onTouchMove={clearLongPress}
+                  onTouchCancel={clearLongPress}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <ForumAvatar
+                      name={t.author}
+                      avatarUrl={isOwner ? currentUserAvatarUrl : null}
+                      sizeClass="w-9 h-9"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-semibold truncate">{t.author}</div>
+                      <div className="text-[11px] text-slate-400">
+                        {t.isEdited ? `${t.createdAt} • edited` : t.createdAt}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 text-xs shrink-0">
+                      {t.isPinned && <Pin className="w-3.5 h-3.5 text-brand" />}
+                      <span className="px-2.5 py-0.5 rounded-full bg-brand-light dark:bg-brand-dark/40 text-brand font-semibold">
+                        {t.category}
+                      </span>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1.5 text-xs shrink-0">
-                    {t.isPinned && <Pin className="w-3.5 h-3.5 text-brand" />}
-                    <span className="px-2.5 py-0.5 rounded-full bg-brand-light dark:bg-brand-dark/40 text-brand font-semibold">
-                      {t.category}
-                    </span>
-                  </div>
+                  <h4 className="font-bold">{t.title}</h4>
+                  <p className="text-sm text-slate-600 dark:text-slate-300 whitespace-pre-wrap break-words">
+                    {renderLinkifiedText(t.body)}
+                  </p>
+                  {openMenuKey === postMenuKey && (
+                    <div className="fixed inset-0 z-30" onClick={() => setOpenMenuKey(null)} />
+                  )}
+                  {openMenuKey === postMenuKey && (
+                    <div className="absolute left-0 top-full mt-1 z-40 rounded-xl bg-white dark:bg-navy-card border border-slate-200 dark:border-navy-outline shadow-xl py-1 min-w-[120px]">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          activateReplyTarget(t.id, {
+                            author: t.author,
+                            snippet: buildQuoteSnippet(t.body || t.title),
+                          })
+                        }
+                        className="w-full flex items-center gap-2 px-3.5 py-2 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-navy-outline"
+                      >
+                        <Reply className="w-3.5 h-3.5 text-brand" />
+                        Reply
+                      </button>
+                    </div>
+                  )}
                 </div>
-                <h4 className="font-bold">{t.title}</h4>
-                <p className="text-sm text-slate-600 dark:text-slate-300 whitespace-pre-wrap break-words">
-                  {renderLinkifiedText(t.body)}
-                </p>
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
                   <span>
-                    {t.replies.length} {t.replies.length === 1 ? 'reply' : 'replies'}
+                    {t.replies.length} {t.replies.length === 1 ? 'message' : 'messages'}
                   </span>
                   <div className="flex items-center gap-1">
                     {isAdmin && (
@@ -587,6 +692,8 @@ export const ForumPanel: React.FC<{
                 {t.replies.map((r) => {
                   const isReplyOwner = Boolean(currentUserId && r.userId === currentUserId);
                   const canDeleteReply = isReplyOwner || isAdmin;
+                  const parsed = parseQuotedReply(r.body);
+                  const replyMenuKey = `reply:${r.id}`;
                   return (
                     <div
                       key={r.id}
@@ -596,11 +703,19 @@ export const ForumPanel: React.FC<{
                         <ForumAvatar name={r.author} sizeClass="w-7 h-7" textClass="text-[10px]" />
                       )}
                       <div
-                        className={`flex-1 min-w-0 px-3 py-2 text-xs space-y-1 ${
+                        className={`relative flex-1 min-w-0 px-3 py-2 text-xs space-y-1.5 ${
                           isReplyOwner
                             ? 'rounded-2xl rounded-tr-sm bg-brand-light/70 dark:bg-brand-dark/40'
                             : 'rounded-2xl rounded-tl-sm bg-slate-50 dark:bg-navy-card'
                         }`}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          setOpenMenuKey(replyMenuKey);
+                        }}
+                        onTouchStart={() => startLongPress(replyMenuKey)}
+                        onTouchEnd={clearLongPress}
+                        onTouchMove={clearLongPress}
+                        onTouchCancel={clearLongPress}
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div className="min-w-0 truncate">
@@ -653,7 +768,33 @@ export const ForumPanel: React.FC<{
                             )}
                           </div>
                         </div>
-                        <p className="whitespace-pre-wrap break-words">{renderLinkifiedText(r.body)}</p>
+                        {parsed.quoteAuthor && parsed.quoteSnippet && (
+                          <div className="rounded-lg bg-white/60 dark:bg-navy-surface/70 border-l-[3px] border-brand px-2.5 py-1.5 text-[11px]">
+                            <div className="font-bold text-brand truncate">{parsed.quoteAuthor}</div>
+                            <div className="text-slate-500 dark:text-slate-300 truncate">{parsed.quoteSnippet}</div>
+                          </div>
+                        )}
+                        <p className="whitespace-pre-wrap break-words">{renderLinkifiedText(parsed.messageBody)}</p>
+                        {openMenuKey === replyMenuKey && (
+                          <div className="fixed inset-0 z-30" onClick={() => setOpenMenuKey(null)} />
+                        )}
+                        {openMenuKey === replyMenuKey && (
+                          <div className="absolute left-2 top-full mt-1 z-40 rounded-xl bg-white dark:bg-navy-card border border-slate-200 dark:border-navy-outline shadow-xl py-1 min-w-[120px]">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                activateReplyTarget(t.id, {
+                                  author: r.author,
+                                  snippet: buildQuoteSnippet(parsed.messageBody),
+                                })
+                              }
+                              className="w-full flex items-center gap-2 px-3.5 py-2 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-navy-outline"
+                            >
+                              <Reply className="w-3.5 h-3.5 text-brand" />
+                              Reply
+                            </button>
+                          </div>
+                        )}
                       </div>
                       {isReplyOwner && (
                         <ForumAvatar
@@ -672,8 +813,24 @@ export const ForumPanel: React.FC<{
                     e.preventDefault();
                     void handleAddReply(t.id);
                   }}
-                  className="space-y-1"
+                  className="space-y-1.5"
                 >
+                  {activeTarget && (
+                    <div className="ml-10 flex items-center justify-between gap-2 rounded-xl bg-brand-light/50 dark:bg-brand-dark/30 border-l-[3px] border-brand px-3 py-1.5 text-[11px]">
+                      <div className="min-w-0">
+                        <div className="font-bold text-brand truncate">Replying to {activeTarget.author}</div>
+                        <div className="text-slate-500 dark:text-slate-300 truncate">{activeTarget.snippet}</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setReplyTargets((prev) => ({ ...prev, [t.id]: null }))}
+                        aria-label="Cancel reply"
+                        className="p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-navy-outline shrink-0"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
                   <div className="flex items-center gap-2">
                     <ForumAvatar
                       name={currentUserName}
@@ -682,17 +839,20 @@ export const ForumPanel: React.FC<{
                       textClass="text-[11px]"
                     />
                     <input
+                      ref={(el) => {
+                        composerRefs.current[t.id] = el;
+                      }}
                       value={draft}
                       maxLength={FORUM_LIMITS.replyMax}
                       onChange={(e) => setReplyDrafts((prev) => ({ ...prev, [t.id]: e.target.value }))}
-                      placeholder="Write a reply and press Enter..."
+                      placeholder={activeTarget ? 'Write a reply...' : 'Write a message...'}
                       className="flex-1 rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-3 py-2 text-xs"
                     />
                     <button
                       type="submit"
                       disabled={isBusy || draft.trim().length < FORUM_LIMITS.replyMin}
                       className="rounded-xl bg-slate-100 dark:bg-navy-card px-3 py-2 disabled:opacity-50"
-                      aria-label="Send reply"
+                      aria-label="Send message"
                     >
                       <Send className="w-3.5 h-3.5" />
                     </button>

@@ -22,9 +22,9 @@ object ForumLimits {
     const val TITLE_MIN = 3
     const val TITLE_MAX = 120
     const val BODY_MIN = 5
-    const val BODY_MAX = 2000
+    const val BODY_MAX = 3000
     const val REPLY_MIN = 1
-    const val REPLY_MAX = 600
+    const val REPLY_MAX = 3000
     const val REPORT_MIN = 5
     const val REPORT_MAX = 500
 }

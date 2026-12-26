@@ -3,12 +3,16 @@ package com.example.ui.components
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,8 +30,10 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
@@ -43,6 +49,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -60,9 +68,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -73,6 +85,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -81,6 +94,43 @@ import com.example.ui.state.ForumReply
 import com.example.ui.state.ForumReport
 import com.example.ui.state.ForumTopic
 import kotlin.math.abs
+
+private data class ForumReplyTarget(
+    val author: String,
+    val snippet: String
+)
+
+private data class ParsedQuotedReply(
+    val quoteAuthor: String?,
+    val quoteSnippet: String?,
+    val messageBody: String
+)
+
+private val FORUM_QUOTE_REGEX = Regex("""^> ([^:\n]{1,80}): ([^\n]{1,120})\n([\s\S]*)$""")
+
+private fun buildQuoteSnippet(text: String): String =
+    text.replace(Regex("\\s+"), " ").trim().take(70)
+
+private fun formatQuotedReply(target: ForumReplyTarget, message: String): String {
+    val cleanAuthor = target.author.replace(Regex("[:\\r\\n]+"), " ").trim().take(80).ifBlank { "Member" }
+    val cleanSnippet = buildQuoteSnippet(target.snippet)
+    val prefix = "> $cleanAuthor: $cleanSnippet\n"
+    val maxMessage = ForumLimits.REPLY_MAX - prefix.length
+    return if (cleanSnippet.isNotBlank() && maxMessage >= ForumLimits.REPLY_MIN && message.length <= maxMessage) {
+        prefix + message
+    } else {
+        message
+    }
+}
+
+private fun parseQuotedReply(body: String): ParsedQuotedReply {
+    val match = FORUM_QUOTE_REGEX.matchEntire(body) ?: return ParsedQuotedReply(null, null, body)
+    return ParsedQuotedReply(
+        quoteAuthor = match.groupValues[1].trim(),
+        quoteSnippet = match.groupValues[2].trim(),
+        messageBody = match.groupValues[3]
+    )
+}
 
 private val FORUM_URL_REGEX = Regex("""(?i)\b(?:https?://|www\.)[^\s<>"']+""")
 
@@ -388,6 +438,7 @@ fun ForumEmptyCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ForumTopicCard(
     topic: ForumTopic,
@@ -406,9 +457,24 @@ fun ForumTopicCard(
     onDeleteReply: (ForumReply) -> Unit,
     onReportReply: (ForumReply) -> Unit
 ) {
-    var replyText by remember(topic.id) { mutableStateOf("") }
+    val haptic = LocalHapticFeedback.current
+    val inputFocusRequester = remember { FocusRequester() }
+    var messageText by remember(topic.id) { mutableStateOf("") }
+    var showPostReplyMenu by remember(topic.id) { mutableStateOf(false) }
+    var activeReplyTarget by remember(topic.id) { mutableStateOf<ForumReplyTarget?>(null) }
+    var openReplyMenuId by remember(topic.id) { mutableStateOf<String?>(null) }
     val isOwner = currentUserId.isNotBlank() && topic.userId == currentUserId
     val canDelete = isOwner || isAdmin
+
+    fun submitComposer() {
+        val clean = messageText.trim()
+        if (clean.length < ForumLimits.REPLY_MIN || isSubmitting) return
+        val target = activeReplyTarget
+        val payload = if (target != null) formatQuotedReply(target, clean) else clean
+        onReply(payload)
+        messageText = ""
+        activeReplyTarget = null
+    }
 
     Card(
         modifier = Modifier.fillMaxWidth().testTag("forum_post_${topic.id}"),
@@ -416,59 +482,100 @@ fun ForumTopicCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                ForumAvatar(
-                    name = topic.author,
-                    avatarUrl = if (isOwner) currentUserAvatarUrl else null,
-                    size = 38.dp
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = topic.author,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = if (topic.isEdited) "${topic.createdAt} • edited" else topic.createdAt,
-                        style = MaterialTheme.typography.labelSmall,
+            Box {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .combinedClickable(
+                            onClick = {},
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                showPostReplyMenu = true
+                            }
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        ForumAvatar(
+                            name = topic.author,
+                            avatarUrl = if (isOwner) currentUserAvatarUrl else null,
+                            size = 38.dp
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = topic.author,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (topic.isEdited) "${topic.createdAt} • edited" else topic.createdAt,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (topic.isPinned) {
+                            Icon(
+                                imageVector = Icons.Filled.PushPin,
+                                contentDescription = "Pinned",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Surface(shape = RoundedCornerShape(999.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+                            Text(
+                                text = topic.category,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+
+                    Text(topic.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    LinkifiedText(
+                        text = topic.body,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                if (topic.isPinned) {
-                    Icon(
-                        imageVector = Icons.Filled.PushPin,
-                        contentDescription = "Pinned",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-                Surface(shape = RoundedCornerShape(999.dp), color = MaterialTheme.colorScheme.primaryContainer) {
-                    Text(
-                        text = topic.category,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+
+                DropdownMenu(
+                    expanded = showPostReplyMenu,
+                    onDismissRequest = { showPostReplyMenu = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Reply") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Reply,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        onClick = {
+                            showPostReplyMenu = false
+                            activeReplyTarget = ForumReplyTarget(
+                                author = topic.author,
+                                snippet = buildQuoteSnippet(topic.body.ifBlank { topic.title })
+                            )
+                            runCatching { inputFocusRequester.requestFocus() }
+                        },
+                        modifier = Modifier.testTag("forum_post_reply_action_${topic.id}")
                     )
                 }
             }
-
-            Text(topic.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            LinkifiedText(
-                text = topic.body,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "${topic.replies.size} ${if (topic.replies.size == 1) "reply" else "replies"}",
+                    text = "${topic.replies.size} ${if (topic.replies.size == 1) "message" else "messages"}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f)
@@ -547,6 +654,7 @@ fun ForumTopicCard(
             topic.replies.forEach { reply ->
                 val isReplyOwner = currentUserId.isNotBlank() && reply.userId == currentUserId
                 val canDeleteReply = isReplyOwner || isAdmin
+                val parsed = remember(reply.body) { parseQuotedReply(reply.body) }
                 val bubbleColor = if (isReplyOwner) {
                     MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
                 } else {
@@ -567,48 +675,117 @@ fun ForumTopicCard(
                     } else {
                         Spacer(Modifier.width(12.dp))
                     }
-                    Surface(
-                        shape = bubbleShape,
-                        color = bubbleColor,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 8.dp)
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = "${reply.author} • ${if (reply.isEdited) "${reply.createdAt} (edited)" else reply.createdAt}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (isReplyOwner) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f)
+                    Box(modifier = Modifier.weight(1f)) {
+                        Surface(
+                            shape = bubbleShape,
+                            color = bubbleColor,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(bubbleShape)
+                                .combinedClickable(
+                                    onClick = {},
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        openReplyMenuId = reply.id
+                                    }
                                 )
-                                if (isReplyOwner) {
-                                    IconButton(onClick = { onEditReply(reply) }, enabled = !isSubmitting) {
-                                        Icon(Icons.Filled.Edit, contentDescription = "Edit reply", modifier = Modifier.size(15.dp))
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = "${reply.author} • ${if (reply.isEdited) "${reply.createdAt} (edited)" else reply.createdAt}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isReplyOwner) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (isReplyOwner) {
+                                        IconButton(onClick = { onEditReply(reply) }, enabled = !isSubmitting) {
+                                            Icon(Icons.Filled.Edit, contentDescription = "Edit reply", modifier = Modifier.size(15.dp))
+                                        }
+                                    }
+                                    if (canDeleteReply) {
+                                        IconButton(onClick = { onDeleteReply(reply) }, enabled = !isSubmitting) {
+                                            Icon(
+                                                Icons.Filled.Delete,
+                                                contentDescription = "Delete reply",
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        }
+                                    }
+                                    if (!isReplyOwner) {
+                                        IconButton(onClick = { onReportReply(reply) }, enabled = !isSubmitting) {
+                                            Icon(Icons.Filled.Flag, contentDescription = "Report reply", modifier = Modifier.size(15.dp))
+                                        }
                                     }
                                 }
-                                if (canDeleteReply) {
-                                    IconButton(onClick = { onDeleteReply(reply) }, enabled = !isSubmitting) {
-                                        Icon(
-                                            Icons.Filled.Delete,
-                                            contentDescription = "Delete reply",
-                                            tint = MaterialTheme.colorScheme.error,
-                                            modifier = Modifier.size(15.dp)
-                                        )
+                                if (!parsed.quoteAuthor.isNullOrBlank() && !parsed.quoteSnippet.isNullOrBlank()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+                                        modifier = Modifier.fillMaxWidth().padding(end = 6.dp)
+                                    ) {
+                                        Row(modifier = Modifier.height(IntrinsicSize.Min)) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(3.dp)
+                                                    .fillMaxHeight()
+                                                    .background(MaterialTheme.colorScheme.primary)
+                                            )
+                                            Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)) {
+                                                Text(
+                                                    text = parsed.quoteAuthor,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = parsed.quoteSnippet,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
                                     }
                                 }
-                                if (!isReplyOwner) {
-                                    IconButton(onClick = { onReportReply(reply) }, enabled = !isSubmitting) {
-                                        Icon(Icons.Filled.Flag, contentDescription = "Report reply", modifier = Modifier.size(15.dp))
-                                    }
-                                }
+                                LinkifiedText(
+                                    text = parsed.messageBody,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (isReplyOwner) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(end = 6.dp)
+                                )
                             }
-                            LinkifiedText(
-                                text = reply.body,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (isReplyOwner) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(end = 6.dp)
+                        }
+
+                        DropdownMenu(
+                            expanded = openReplyMenuId == reply.id,
+                            onDismissRequest = { openReplyMenuId = null }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Reply") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.Reply,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                onClick = {
+                                    openReplyMenuId = null
+                                    activeReplyTarget = ForumReplyTarget(
+                                        author = reply.author,
+                                        snippet = buildQuoteSnippet(parsed.messageBody)
+                                    )
+                                    runCatching { inputFocusRequester.requestFocus() }
+                                }
                             )
                         }
                     }
@@ -618,53 +795,95 @@ fun ForumTopicCard(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ForumAvatar(
-                    name = currentUserName,
-                    avatarUrl = currentUserAvatarUrl,
-                    size = 32.dp,
-                    modifier = Modifier.padding(top = 12.dp)
-                )
-                OutlinedTextField(
-                    value = replyText,
-                    onValueChange = { if (it.length <= ForumLimits.REPLY_MAX) replyText = it },
-                    placeholder = { Text("Write a reply...") },
-                    supportingText = {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                            Text("${replyText.length}/${ForumLimits.REPLY_MAX}", style = MaterialTheme.typography.labelSmall)
-                        }
-                    },
-                    maxLines = 3,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(
-                        onSend = {
-                            if (replyText.trim().length >= ForumLimits.REPLY_MIN && !isSubmitting) {
-                                onReply(replyText.trim())
-                                replyText = ""
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                activeReplyTarget?.let { target ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                        modifier = Modifier.fillMaxWidth().padding(start = 40.dp).testTag("forum_reply_preview_${topic.id}")
+                    ) {
+                        Row(
+                            modifier = Modifier.height(IntrinsicSize.Min),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .fillMaxHeight()
+                                    .background(MaterialTheme.colorScheme.primary)
+                            )
+                            Column(modifier = Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 6.dp)) {
+                                Text(
+                                    text = "Replying to ${target.author}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = target.snippet,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = { activeReplyTarget = null },
+                                modifier = Modifier.testTag("forum_cancel_reply_btn_${topic.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Cancel reply",
+                                    modifier = Modifier.size(16.dp)
+                                )
                             }
                         }
-                    ),
-                    trailingIcon = {
-                        IconButton(
-                            enabled = replyText.trim().length >= ForumLimits.REPLY_MIN && !isSubmitting,
-                            onClick = {
-                                if (replyText.trim().length >= ForumLimits.REPLY_MIN) {
-                                    onReply(replyText.trim())
-                                    replyText = ""
-                                }
-                            },
-                            modifier = Modifier.testTag("forum_send_reply_btn_${topic.id}")
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send reply", modifier = Modifier.size(18.dp))
-                        }
-                    },
-                    modifier = Modifier.weight(1f).testTag("forum_reply_input_${topic.id}"),
-                    shape = RoundedCornerShape(12.dp)
-                )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ForumAvatar(
+                        name = currentUserName,
+                        avatarUrl = currentUserAvatarUrl,
+                        size = 32.dp,
+                        modifier = Modifier.padding(top = 12.dp)
+                    )
+                    OutlinedTextField(
+                        value = messageText,
+                        onValueChange = { if (it.length <= ForumLimits.REPLY_MAX) messageText = it },
+                        placeholder = {
+                            Text(if (activeReplyTarget != null) "Write a reply..." else "Write a message...")
+                        },
+                        supportingText = {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                Text("${messageText.length}/${ForumLimits.REPLY_MAX}", style = MaterialTheme.typography.labelSmall)
+                            }
+                        },
+                        maxLines = 4,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { submitComposer() }),
+                        trailingIcon = {
+                            IconButton(
+                                enabled = messageText.trim().length >= ForumLimits.REPLY_MIN && !isSubmitting,
+                                onClick = { submitComposer() },
+                                modifier = Modifier.testTag("forum_send_reply_btn_${topic.id}")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send message", modifier = Modifier.size(18.dp))
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(inputFocusRequester)
+                            .testTag("forum_reply_input_${topic.id}"),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                }
             }
         }
     }

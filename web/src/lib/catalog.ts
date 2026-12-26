@@ -92,9 +92,9 @@ export const FORUM_LIMITS = {
   titleMin: 3,
   titleMax: 120,
   bodyMin: 5,
-  bodyMax: 2000,
+  bodyMax: 3000,
   replyMin: 1,
-  replyMax: 600,
+  replyMax: 3000,
   reportMin: 5,
   reportMax: 500,
 } as const;
