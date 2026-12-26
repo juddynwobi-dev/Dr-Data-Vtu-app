@@ -2403,6 +2403,8 @@ export function App() {
               webhookUrl={webhookUrl}
               dailyCalls={dailyCalls}
               currentUserId={user.id ?? ''}
+              currentUserAvatarUrl={user.avatarUrl}
+              currentUserName={user.fullName}
               onGenerateKey={async () => {
                 setIsGeneratingApiKey(true);
                 setApiKeyError(null);

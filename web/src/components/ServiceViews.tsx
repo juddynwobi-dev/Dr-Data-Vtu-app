@@ -1368,6 +1368,8 @@ export const DevForumView: React.FC<{
   webhookUrl: string;
   dailyCalls: number;
   currentUserId: string;
+  currentUserAvatarUrl?: string;
+  currentUserName?: string;
   onGenerateKey: () => Promise<boolean>;
   onSaveWebhook: (url: string) => void;
   onToast: (msg: string) => void;
@@ -1381,6 +1383,8 @@ export const DevForumView: React.FC<{
   webhookUrl,
   dailyCalls,
   currentUserId,
+  currentUserAvatarUrl,
+  currentUserName,
   onGenerateKey,
   onSaveWebhook,
   onToast,
@@ -1669,7 +1673,12 @@ export const DevForumView: React.FC<{
         </p>
       </div>
 
-      <ForumPanel currentUserId={currentUserId} onToast={onToast} />
+      <ForumPanel
+        currentUserId={currentUserId}
+        currentUserAvatarUrl={currentUserAvatarUrl}
+        currentUserName={currentUserName}
+        onToast={onToast}
+      />
     </div>
   );
 };

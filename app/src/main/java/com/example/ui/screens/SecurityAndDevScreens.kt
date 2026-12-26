@@ -1429,6 +1429,8 @@ fun DevForumScreen(
                     ForumTopicCard(
                         topic = topic,
                         currentUserId = currentUserId,
+                        currentUserAvatarUrl = state.profile?.avatarUrl,
+                        currentUserName = state.profile?.fullName?.takeIf { it.isNotBlank() } ?: "Member",
                         isAdmin = state.isForumAdmin,
                         isSubmitting = state.isSubmittingForum,
                         onLike = { onToggleLike(topic.id) },
