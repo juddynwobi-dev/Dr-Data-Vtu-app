@@ -10,9 +10,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -61,9 +66,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -91,18 +98,26 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.core.AppLockMode
 import com.example.core.PhoneUtils
 import com.example.core.ProviderCatalog
+import com.example.core.SecurityGuards
 import com.example.core.SupportInfo
+import com.example.core.findFragmentActivity
 import com.example.data.remote.EdgeFunctions
 import com.example.data.remote.SupabaseService
+import com.example.ui.components.AppLockModeSelector
 import com.example.ui.components.ChangePinDialog
+import com.example.ui.components.CreatePinForAppLockDialog
 import com.example.ui.components.CustomerSupportCard
+import com.example.ui.components.VerifyPinForLockChangeDialog
 import com.example.ui.components.ForumEditReplyDialog
 import com.example.ui.components.ForumEmptyCard
 import com.example.ui.components.ForumErrorCard
 import com.example.ui.components.ForumHeaderCard
 import com.example.ui.components.ForumLoadingCard
+import com.example.ui.components.ForumLockDialog
+import com.example.ui.components.ForumLockedBanner
 import com.example.ui.components.ForumPostEditorDialog
 import com.example.ui.components.ForumReportDialog
 import com.example.ui.components.ForumReportsReviewDialog
@@ -126,6 +141,11 @@ fun SecurityProfileScreen(
     onUpdatePreference: (biometric: Boolean?, appLock: Boolean?, notifications: Boolean?) -> Unit,
     onToggleDarkMode: (Boolean?) -> Unit,
     onLockAppNow: () -> Unit,
+    onSetAppLockMode: (AppLockMode) -> Unit,
+    onCreatePinForAppLock: (pin: String, confirmPin: String, onSuccess: () -> Unit, onError: (String) -> Unit) -> Unit,
+    onVerifyPinWithLockout: (String) -> Boolean,
+    onBiometricPromptActive: (Boolean) -> Unit,
+    onClearAppLockMessages: () -> Unit,
     onUpdateAvatarUri: (Uri) -> Unit,
     onUpdateAvatarCameraUri: (Uri) -> Unit,
     onCameraError: (String) -> Unit,
@@ -142,6 +162,8 @@ fun SecurityProfileScreen(
     onLogout: () -> Unit
 ) {
     val context = LocalContext.current
+    val activity = remember(context) { context.findFragmentActivity() }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val profile = state.profile
     val emerald = AvatarEmerald
     var showAvatarModal by remember { mutableStateOf(false) }
@@ -151,6 +173,77 @@ fun SecurityProfileScreen(
     var showNinDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var inlineNinInput by remember { mutableStateOf("") }
+    var pendingLockModeForPinCheck by remember { mutableStateOf<AppLockMode?>(null) }
+    var pendingLockModeForPinCreate by remember { mutableStateOf<AppLockMode?>(null) }
+    var appLockChangeNotice by remember { mutableStateOf<String?>(null) }
+    var strongBioAvailable by remember(activity, context) {
+        mutableStateOf(activity != null && SecurityGuards.canAuthenticateStrongBiometric(activity))
+    }
+
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner, activity, context) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                strongBioAvailable = activity != null && SecurityGuards.canAuthenticateStrongBiometric(activity)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    fun applyTargetLockModeAfterAuth(target: AppLockMode) {
+        appLockChangeNotice = null
+        if (target == AppLockMode.BIOMETRIC) {
+            val host = activity
+            if (host == null || !SecurityGuards.canAuthenticateStrongBiometric(host)) {
+                appLockChangeNotice = "Set up a fingerprint in your phone settings first"
+                return
+            }
+            onBiometricPromptActive(true)
+            SecurityGuards.promptStrongBiometric(
+                activity = host,
+                title = "Enable Fingerprint / Face Lock",
+                subtitle = "Confirm once to use biometrics for App Lock",
+                negativeButtonText = "Cancel",
+                onSuccess = {
+                    onSetAppLockMode(AppLockMode.BIOMETRIC)
+                },
+                onError = { msg ->
+                    appLockChangeNotice = msg
+                },
+                onUsePin = {
+                    appLockChangeNotice = "Biometric verification cancelled. App Lock setting was not changed."
+                },
+                onCancel = {
+                    appLockChangeNotice = "Biometric verification cancelled. App Lock setting was not changed."
+                },
+                onFinished = {
+                    onBiometricPromptActive(false)
+                }
+            )
+        } else {
+            onSetAppLockMode(target)
+        }
+    }
+
+    fun handleSelectAppLockMode(target: AppLockMode) {
+        if (target == state.appLockMode) return
+        appLockChangeNotice = null
+        if (target == AppLockMode.BIOMETRIC && !strongBioAvailable) {
+            appLockChangeNotice = "Set up a fingerprint in your phone settings first"
+            return
+        }
+        // Turning App Lock Off or changing the active method always requires the PIN first.
+        if (state.appLockMode != AppLockMode.OFF) {
+            onClearAppLockMessages()
+            pendingLockModeForPinCheck = target
+            return
+        }
+        if (target != AppLockMode.OFF && !state.hasTransactionPin) {
+            pendingLockModeForPinCreate = target
+            return
+        }
+        applyTargetLockModeAfterAuth(target)
+    }
 
     val hasAvatar = !profile?.avatarUrl.isNullOrBlank()
     var avatarLoadFailed by remember(profile?.avatarUrl) { mutableStateOf(false) }
@@ -568,18 +661,23 @@ fun SecurityProfileScreen(
                     ToggleRow(
                         icon = Icons.Filled.Fingerprint,
                         title = "Biometric Authentication",
-                        subtitle = "Use fingerprint/face for purchases & unlock",
+                        subtitle = "Use fingerprint/face to confirm purchases",
                         checked = profile?.biometricEnabled == true,
                         onCheckedChange = { onUpdatePreference(it, null, null) }
                     )
                     HorizontalDivider()
-                    ToggleRow(
-                        icon = Icons.Filled.Lock,
-                        title = "App Lock",
-                        subtitle = "Require 4-digit PIN on launch",
-                        checked = profile?.appLockEnabled == true,
-                        onCheckedChange = { onUpdatePreference(null, it, null) }
+                    AppLockModeSelector(
+                        currentMode = state.appLockMode,
+                        strongBiometricAvailable = strongBioAvailable,
+                        onSelectMode = ::handleSelectAppLockMode
                     )
+                    appLockChangeNotice?.let { notice ->
+                        Text(
+                            text = notice,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
                     HorizontalDivider()
                     ToggleRow(
                         icon = Icons.Filled.Notifications,
@@ -597,13 +695,23 @@ fun SecurityProfileScreen(
                         onCheckedChange = { onToggleDarkMode(it) }
                     )
                     Spacer(Modifier.height(4.dp))
+                    val lockNowEnabled = state.appLockMode != AppLockMode.OFF && state.hasTransactionPin
                     OutlinedButton(
                         onClick = onLockAppNow,
-                        modifier = Modifier.fillMaxWidth().testTag("lock_app_now_btn")
+                        enabled = lockNowEnabled,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("lock_app_now_btn")
                     ) {
                         Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text("Lock App Now")
+                    }
+                    if (state.appLockMode == AppLockMode.OFF) {
+                        Text(
+                            text = "Turn on App Lock first",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.align(Alignment.CenterHorizontally).testTag("lock_app_now_hint")
+                        )
                     }
                 }
             }
@@ -716,6 +824,40 @@ fun SecurityProfileScreen(
                         }
                     }
                 ) { Text("Update") }
+            }
+        )
+    }
+
+    pendingLockModeForPinCheck?.let { target ->
+        VerifyPinForLockChangeDialog(
+            targetMode = target,
+            lockedUntilMs = state.appLockLockedUntilMs,
+            errorMessage = state.appLockError,
+            onVerifyPin = onVerifyPinWithLockout,
+            onSuccess = {
+                pendingLockModeForPinCheck = null
+                if (target != AppLockMode.OFF && !state.hasTransactionPin) {
+                    pendingLockModeForPinCreate = target
+                } else {
+                    applyTargetLockModeAfterAuth(target)
+                }
+            },
+            onDismiss = {
+                pendingLockModeForPinCheck = null
+                onClearAppLockMessages()
+            }
+        )
+    }
+
+    pendingLockModeForPinCreate?.let { target ->
+        CreatePinForAppLockDialog(
+            onSavePin = onCreatePinForAppLock,
+            onCreated = {
+                pendingLockModeForPinCreate = null
+                applyTargetLockModeAfterAuth(target)
+            },
+            onDismiss = {
+                pendingLockModeForPinCreate = null
             }
         )
     }
@@ -932,6 +1074,7 @@ private fun ActionTile(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DevForumScreen(
     state: DrDataUiState,
@@ -952,7 +1095,8 @@ fun DevForumScreen(
     onDeleteReply: (replyId: String) -> Unit,
     onReportContent: (targetType: String, postId: String, replyId: String?, reason: String) -> Unit,
     onLoadReports: () -> Unit,
-    onUpdateReportStatus: (reportId: String, status: String) -> Unit
+    onUpdateReportStatus: (reportId: String, status: String) -> Unit,
+    onSetForumLocked: (isLocked: Boolean, lockedMessage: String, onDone: (Boolean) -> Unit) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -971,6 +1115,8 @@ fun DevForumScreen(
     var pendingDeleteReply by remember { mutableStateOf<ForumReply?>(null) }
     var pendingReport by remember { mutableStateOf<Triple<String, String, String?>?>(null) }
     var showReportsDialog by remember { mutableStateOf(false) }
+    var showLockForumDialog by remember { mutableStateOf(false) }
+    val canWriteForum = !state.isForumLocked || state.isForumAdmin
     val currentUserId = state.profile?.id.orEmpty()
     val categories = listOf("All", "Announcements", "Integrations", "Troubleshooting", "General")
     val filteredTopics = remember(state.forumTopics, state.activeForumCategory) {
@@ -1037,9 +1183,30 @@ fun DevForumScreen(
         }
     }
 
+    LaunchedEffect(canWriteForum) {
+        if (!canWriteForum) {
+            showNewTopic = false
+            editingTopic = null
+            editingReply = null
+        }
+    }
+
+    val isImeVisible = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
+    val navBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    PullToRefreshBox(
+        isRefreshing = state.isLoadingForum,
+        onRefresh = onLoadForum,
+        modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+    ) {
     LazyColumn(
-        modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 104.dp),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = 16.dp,
+            bottom = if (isImeVisible) 24.dp else 118.dp + navBottomPadding
+        ),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
@@ -1048,15 +1215,23 @@ fun DevForumScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text("Developers Hub", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                     Text("API keys, webhooks & community forum", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Button(onClick = { showNewTopic = true }, modifier = Modifier.testTag("new_topic_btn")) {
-                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Post")
+                if (canWriteForum) {
+                    Button(onClick = { showNewTopic = true }, modifier = Modifier.testTag("new_topic_btn")) {
+                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Post")
+                    }
                 }
+            }
+        }
+
+        if (state.isForumLocked) {
+            item {
+                ForumLockedBanner(lockedMessage = state.forumLockedMessage)
             }
         }
 
@@ -1383,6 +1558,8 @@ fun DevForumScreen(
                 categories = categories,
                 selectedCategory = state.activeForumCategory,
                 isAdmin = state.isForumAdmin,
+                isLocked = state.isForumLocked,
+                isUpdatingLock = state.isUpdatingForumLock,
                 isLoading = state.isLoadingForum,
                 openReportsCount = openReportsCount,
                 onSelectCategory = onSelectCategory,
@@ -1391,7 +1568,9 @@ fun DevForumScreen(
                 onOpenReports = {
                     showReportsDialog = true
                     onLoadReports()
-                }
+                },
+                onRequestLockForum = { showLockForumDialog = true },
+                onUnlockForum = { onSetForumLocked(false, "") {} }
             )
         }
 
@@ -1411,7 +1590,7 @@ fun DevForumScreen(
                 item {
                     ForumEmptyCard(
                         category = state.activeForumCategory,
-                        canPost = state.activeForumCategory != "Announcements" || state.isForumAdmin,
+                        canPost = canWriteForum && (state.activeForumCategory != "Announcements" || state.isForumAdmin),
                         onNewPost = { showNewTopic = true }
                     )
                 }
@@ -1432,6 +1611,7 @@ fun DevForumScreen(
                         currentUserAvatarUrl = state.profile?.avatarUrl,
                         currentUserName = state.profile?.fullName?.takeIf { it.isNotBlank() } ?: "Member",
                         isAdmin = state.isForumAdmin,
+                        canWrite = canWriteForum,
                         isSubmitting = state.isSubmittingForum,
                         onLike = { onToggleLike(topic.id) },
                         onReply = { text -> onAddReply(topic.id, text) },
@@ -1446,6 +1626,7 @@ fun DevForumScreen(
                 }
             }
         }
+    }
     }
 
     if (confirmRegen) {
@@ -1565,6 +1746,18 @@ fun DevForumScreen(
             onRetry = onLoadReports,
             onUpdateStatus = onUpdateReportStatus,
             onDismiss = { showReportsDialog = false }
+        )
+    }
+
+    if (showLockForumDialog && state.isForumAdmin) {
+        ForumLockDialog(
+            isSubmitting = state.isUpdatingForumLock,
+            onDismiss = { showLockForumDialog = false },
+            onConfirmLock = { message ->
+                onSetForumLocked(true, message) { ok ->
+                    if (ok) showLockForumDialog = false
+                }
+            }
         )
     }
 }

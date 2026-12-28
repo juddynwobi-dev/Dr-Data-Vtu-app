@@ -3,6 +3,7 @@ import { CheckCircle2, Clock, Copy, Delete, Mail, MessageCircle, Phone, Send, Sh
 import { formatNaira, SUPPORT_INFO } from '../lib/phone';
 import type { TransactionRecord } from '../lib/catalog';
 import { ProviderBadge } from './Badges';
+import { useForgotPin } from './ForgotPinModal';
 
 export const CustomerSupportCard: React.FC<{ onToast: (msg: string) => void }> = ({ onToast }) => {
   const copy = (label: string, value: string) => {
@@ -145,6 +146,8 @@ export const PinConfirmModal: React.FC<{
   const [error, setError] = useState('');
   const [checking, setChecking] = useState(false);
   const [keypadOpen, setKeypadOpen] = useState(true);
+  const forgotPin = useForgotPin();
+  const isForgotPinOpen = forgotPin?.isForgotPinOpen ?? false;
 
   const submit = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -176,6 +179,7 @@ export const PinConfirmModal: React.FC<{
   };
 
   useEffect(() => {
+    if (isForgotPinOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key >= '0' && e.key <= '9') {
         appendDigit(e.key);
@@ -325,6 +329,22 @@ export const PinConfirmModal: React.FC<{
           >
             {checking ? 'Verifying...' : 'Verify PIN'}
           </button>
+          {forgotPin && (
+            <div className="flex justify-center">
+              <button
+                type="button"
+                onClick={() =>
+                  forgotPin.openForgotPin(() => {
+                    setError('');
+                    setPin('');
+                  })
+                }
+                className="min-h-[40px] px-3 text-xs font-semibold text-emerald-400 hover:text-emerald-300 hover:underline transition"
+              >
+                Forgot PIN?
+              </button>
+            </div>
+          )}
         </div>
 
         {keypadOpen && (

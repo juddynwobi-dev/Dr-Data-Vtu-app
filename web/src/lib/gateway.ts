@@ -1374,16 +1374,20 @@ export function parseTransactionHistory(raw: unknown): TransactionRecord[] {
     const tokenOrDetails =
       readTxString(obj, 'token_or_details', 'token', 'pin', 'details', 'message', 'description') || undefined;
     const customerName = readTxString(obj, 'customer_name', 'customerName') || undefined;
-    const planLabel = readTxString(obj, 'plan_name', 'plan');
+    const planLabel = readTxString(obj, 'plan_name', 'plan', 'plan_id', 'planId', 'bundle', 'package', 'bouquet', 'product_name');
     const title =
       readTxString(obj, 'title') ||
-      [provider, planLabel || rawType].filter(Boolean).join(' ').trim() ||
+      [provider, rawType].filter(Boolean).join(' ').trim() ||
       'Transaction';
     const createdAt = readTxString(obj, 'created_at', 'createdAt', 'date', 'timestamp');
 
     const extraFields: TransactionExtraField[] = [];
+    if (planLabel) {
+      extraFields.push({ label: 'Plan', value: planLabel });
+    }
     for (const [k, v] of Object.entries(obj)) {
       if (KNOWN_TX_KEYS.has(k.toLowerCase())) continue;
+      if (planLabel && ['plan_id', 'planid', 'bundle', 'package', 'bouquet', 'product_name'].includes(k.toLowerCase())) continue;
       if (v === null || v === undefined) continue;
       if (typeof v === 'string' && v.trim() && v.trim().toLowerCase() !== 'null') {
         extraFields.push({ label: formatExtraLabel(k), value: v.trim() });

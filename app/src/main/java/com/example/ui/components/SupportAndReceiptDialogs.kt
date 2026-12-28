@@ -282,7 +282,12 @@ fun TransactionReceiptDialog(
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                Text(tx.title.ifBlank { "Transaction" }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    tx.title.ifBlank { "Transaction" },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
                 Text(
                     PhoneUtils.formatNaira(tx.amount),
                     style = MaterialTheme.typography.headlineMedium,
@@ -357,6 +362,13 @@ private fun ReceiptRow(label: String, value: String, valueColor: Color = Materia
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.width(12.dp))
-        Text(value, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = valueColor)
+        Text(
+            value,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.SemiBold,
+            color = valueColor,
+            textAlign = androidx.compose.ui.text.style.TextAlign.End,
+            modifier = Modifier.weight(1f)
+        )
     }
 }

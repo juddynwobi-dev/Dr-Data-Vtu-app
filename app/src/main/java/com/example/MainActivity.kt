@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -44,6 +46,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -53,6 +56,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -66,6 +70,8 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.ui.components.CustomerSupportDialog
+import com.example.ui.components.ForgotPinDialog
+import com.example.ui.components.LocalForgotPinLauncher
 import com.example.ui.components.TransactionReceiptDialog
 import com.example.ui.components.VtuPurchaseLoadingOverlay
 import com.example.ui.screens.AirtimeScreen
@@ -123,15 +129,26 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        viewModel.onAppForegrounded()
+    }
+
     override fun onResume() {
         super.onResume()
         viewModel.checkSessionExpiry()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        viewModel.onAppBackgrounded()
     }
 }
 
 @Composable
 private fun DrDataRoot(viewModel: DrDataViewModel) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val forgotPinState by viewModel.forgotPinState.collectAsStateWithLifecycle()
     val snackbarHost = remember { SnackbarHostState() }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
@@ -144,14 +161,17 @@ private fun DrDataRoot(viewModel: DrDataViewModel) {
         }
     }
 
-    LaunchedEffect(state.errorMessage, state.infoMessage) {
-        val msg = state.errorMessage ?: state.infoMessage
-        if (!msg.isNullOrBlank()) {
-            snackbarHost.showSnackbar(msg)
-            viewModel.clearMessages()
+    LaunchedEffect(state.errorMessage, state.infoMessage, state.stage, state.isAppLocked) {
+        if (state.stage == AppStage.READY && !state.isAppLocked) {
+            val msg = state.errorMessage ?: state.infoMessage
+            if (!msg.isNullOrBlank()) {
+                snackbarHost.showSnackbar(msg)
+                viewModel.clearMessages()
+            }
         }
     }
 
+    CompositionLocalProvider(LocalForgotPinLauncher provides viewModel::openForgotPin) {
     Box(modifier = Modifier.fillMaxSize()) {
         when (state.stage) {
             AppStage.SPLASH -> SplashScreen(onSplashShown = viewModel::onSplashFirstFrame)
@@ -181,10 +201,24 @@ private fun DrDataRoot(viewModel: DrDataViewModel) {
             AppStage.ENTER_PIN -> com.example.ui.screens.EnterPinScreen(
                 userName = state.profile?.fullName?.ifBlank { "User" } ?: "User",
                 errorMessage = state.errorMessage,
+                infoMessage = state.infoMessage,
                 onEnterPin = viewModel::unlockEntryPin,
                 onLogout = viewModel::logout
             )
-            AppStage.READY -> {
+            AppStage.READY -> if (state.isAppLocked) {
+                AppLockOverlay(
+                    userName = state.profile?.fullName ?: "User",
+                    appLockMode = state.appLockMode,
+                    lockedUntilMs = state.appLockLockedUntilMs,
+                    errorMessage = state.appLockError,
+                    infoMessage = state.appLockInfo,
+                    onBiometricPromptActive = viewModel::setBiometricPromptActive,
+                    onUnlockPin = viewModel::unlockWithPin,
+                    onUnlockBiometric = viewModel::unlockWithBiometric,
+                    onClearMessages = viewModel::clearAppLockMessages,
+                    onLogout = viewModel::logout
+                )
+            } else {
                 val navController = rememberNavController()
                 val backStack by navController.currentBackStackEntryAsState()
                 val dest = backStack?.destination
@@ -194,6 +228,7 @@ private fun DrDataRoot(viewModel: DrDataViewModel) {
                 val onHistory = dest?.hasRoute<RouteHistory>() == true
                 val onSecurity = dest?.hasRoute<RouteSecurity>() == true
                 val showBottomBar = onHome || onForum || onHistory || onSecurity
+                val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
                 Box(modifier = Modifier.fillMaxSize()) {
                     Scaffold(
@@ -201,8 +236,8 @@ private fun DrDataRoot(viewModel: DrDataViewModel) {
                             SnackbarHost(
                                 snackbarHost,
                                 modifier = Modifier
-                                    .navigationBarsPadding()
-                                    .padding(bottom = if (showBottomBar) 96.dp else 12.dp)
+                                    .then(if (isImeVisible) Modifier.imePadding() else Modifier.navigationBarsPadding())
+                                    .padding(bottom = if (showBottomBar && !isImeVisible) 96.dp else 12.dp)
                             )
                         },
                         contentWindowInsets = WindowInsets.statusBars
@@ -213,6 +248,7 @@ private fun DrDataRoot(viewModel: DrDataViewModel) {
                             modifier = Modifier
                                 .padding(innerPadding)
                                 .padding(top = 4.dp)
+                                .imePadding()
                                 .fillMaxSize()
                         ) {
                             composable<RouteHome> {
@@ -381,7 +417,8 @@ private fun DrDataRoot(viewModel: DrDataViewModel) {
                                     onDeleteReply = viewModel::deleteForumReply,
                                     onReportContent = viewModel::reportForumContent,
                                     onLoadReports = viewModel::loadForumReports,
-                                    onUpdateReportStatus = viewModel::updateForumReportStatus
+                                    onUpdateReportStatus = viewModel::updateForumReportStatus,
+                                    onSetForumLocked = viewModel::setForumLocked
                                 )
                             }
                             composable<RouteSecurity> {
@@ -400,6 +437,11 @@ private fun DrDataRoot(viewModel: DrDataViewModel) {
                                     onUpdatePreference = viewModel::updatePreference,
                                     onToggleDarkMode = viewModel::setDarkModeOverride,
                                     onLockAppNow = viewModel::lockAppNow,
+                                    onSetAppLockMode = viewModel::setAppLockMode,
+                                    onCreatePinForAppLock = viewModel::createPinForAppLock,
+                                    onVerifyPinWithLockout = viewModel::verifyPinWithLockout,
+                                    onBiometricPromptActive = viewModel::setBiometricPromptActive,
+                                    onClearAppLockMessages = viewModel::clearAppLockMessages,
                                     onUpdateAvatarUri = viewModel::updateAvatarFromUri,
                                     onUpdateAvatarCameraUri = viewModel::updateAvatarFromCameraUri,
                                     onCameraError = viewModel::reportCameraError,
@@ -420,7 +462,7 @@ private fun DrDataRoot(viewModel: DrDataViewModel) {
                     }
 
                     // Modern Floating Pill Bottom Navigation Dock
-                    if (showBottomBar) {
+                    if (showBottomBar && !isImeVisible) {
                         val navigateTab: (Any) -> Unit = { route ->
                             navController.navigate(route) {
                                 popUpTo(navController.graph.findStartDestination().id) { saveState = true }
@@ -445,26 +487,28 @@ private fun DrDataRoot(viewModel: DrDataViewModel) {
             }
         }
 
-        if (state.isAppLocked && state.stage == AppStage.READY) {
-            AppLockOverlay(
-                userName = state.profile?.fullName ?: "User",
-                biometricEnabled = state.profile?.biometricEnabled == true,
-                errorMessage = state.errorMessage,
-                onUnlockPin = viewModel::unlockWithPin,
-                onUnlockBiometric = viewModel::unlockWithBiometric,
-                onLogout = viewModel::logout
-            )
+        if (!state.isAppLocked) {
+            if (state.showSupportDialog) {
+                CustomerSupportDialog(onDismiss = { viewModel.setSupportDialogVisible(false) })
+            }
+
+            VtuPurchaseLoadingOverlay(visible = state.isPurchasingVtu)
+
+            state.activeReceipt?.let { tx ->
+                TransactionReceiptDialog(tx = tx, onDismiss = { viewModel.openReceipt(null) })
+            }
         }
 
-        if (state.showSupportDialog) {
-            CustomerSupportDialog(onDismiss = { viewModel.setSupportDialogVisible(false) })
-        }
-
-        VtuPurchaseLoadingOverlay(visible = state.isPurchasingVtu)
-
-        state.activeReceipt?.let { tx ->
-            TransactionReceiptDialog(tx = tx, onDismiss = { viewModel.openReceipt(null) })
-        }
+        ForgotPinDialog(
+            state = forgotPinState,
+            onSendCode = viewModel::sendForgotPinCode,
+            onVerifyCode = viewModel::verifyForgotPinCode,
+            onResendCode = viewModel::resendForgotPinCode,
+            onSaveNewPin = viewModel::saveResetTransactionPin,
+            onClearError = viewModel::clearForgotPinError,
+            onDismiss = viewModel::dismissForgotPin
+        )
+    }
     }
 }
 

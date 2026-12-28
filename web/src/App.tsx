@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   Building2,
@@ -30,6 +30,8 @@ import {
 import {
   calculateCashbackFloor,
   EMPTY_VTU_CATALOG,
+  enrichTransactionWithCatalog,
+  enrichTransactionsWithCatalog,
   findAirtimeRate,
   parseVtuPricesRows,
   type LiveVtuCatalog,
@@ -73,6 +75,24 @@ import {
 } from './lib/gateway';
 import { DrDataLogo, NetworkPill, ProviderBadge } from './components/Badges';
 import { CustomerSupportCard, ReceiptModal } from './components/Modals';
+import {
+  APP_LOCK_BACKGROUND_TIMEOUT_MS,
+  APP_LOCK_LOCKOUT_MS,
+  APP_LOCK_MAX_ATTEMPTS,
+  clearAppLockData,
+  clearAppLockLockout,
+  readAppLockLockout,
+  readAppLockMode,
+  WebAppLockScreen,
+  writeAppLockLockout,
+  writeAppLockMode,
+  type WebAppLockMode,
+} from './components/AppLockControls';
+import {
+  ForgotPinContext,
+  ForgotPinModal,
+  type ForgotPinSecurityState,
+} from './components/ForgotPinModal';
 import { OtpCodeForm } from './components/OtpCodeForm';
 import {
   AirtimeView,
@@ -140,7 +160,12 @@ export function App() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [balanceHidden, setBalanceHidden] = useState(false);
   const [locked, setLocked] = useState(false);
-  const [lockPin, setLockPin] = useState('');
+  const [appLockMode, setAppLockMode] = useState<WebAppLockMode>('off');
+  const [appLockFailedAttempts, setAppLockFailedAttempts] = useState(0);
+  const [appLockLockedUntilMs, setAppLockLockedUntilMs] = useState(0);
+  const [appLockError, setAppLockError] = useState<string | null>(null);
+  const [appLockInfo, setAppLockInfo] = useState<string | null>(null);
+  const hiddenAtRef = React.useRef<number>(0);
 
   // Auth & OTP form fields
   const [name, setName] = useState('');
@@ -269,6 +294,9 @@ export function App() {
       setHistoryError(null);
       setPinError(null);
       setLocked(false);
+      setAppLockError(null);
+      setAppLockInfo(null);
+      hiddenAtRef.current = 0;
       setDrawerOpen(false);
       setActiveReceipt(null);
       setUser(null);
@@ -298,6 +326,90 @@ export function App() {
       document.removeEventListener('visibilitychange', checkNow);
     };
   }, [stage, sessionSignedInAt]);
+
+  // Lock web app after 30 seconds in a background/hidden tab when App Lock is set to PIN.
+  useEffect(() => {
+    if (stage !== 'app' || appLockMode !== 'pin' || !transactionPinHash) {
+      hiddenAtRef.current = 0;
+      return;
+    }
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        if (!locked) hiddenAtRef.current = Date.now();
+      } else {
+        const hiddenAt = hiddenAtRef.current;
+        hiddenAtRef.current = 0;
+        if (!locked && hiddenAt > 0 && Date.now() - hiddenAt >= APP_LOCK_BACKGROUND_TIMEOUT_MS) {
+          setAppLockError(null);
+          setAppLockInfo(null);
+          setLocked(true);
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [stage, appLockMode, transactionPinHash, locked]);
+
+  const verifyAppLockPin = useCallback(
+    async (pin: string): Promise<boolean> => {
+      const uid = user?.id;
+      const now = Date.now();
+      let attempts = appLockFailedAttempts;
+      let lockedUntil = appLockLockedUntilMs;
+      if (lockedUntil > 0 && now >= lockedUntil) {
+        attempts = 0;
+        lockedUntil = 0;
+        clearAppLockLockout(uid);
+        setAppLockFailedAttempts(0);
+        setAppLockLockedUntilMs(0);
+      }
+      if (lockedUntil > now) {
+        setAppLockError(null);
+        return false;
+      }
+      const ok = await verifyTransactionPinHash(pin, transactionPinHash);
+      if (ok) {
+        clearAppLockLockout(uid);
+        setAppLockFailedAttempts(0);
+        setAppLockLockedUntilMs(0);
+        setAppLockError(null);
+        return true;
+      }
+      const nextAttempts = attempts + 1;
+      if (nextAttempts >= APP_LOCK_MAX_ATTEMPTS) {
+        const nextLockedUntil = now + APP_LOCK_LOCKOUT_MS;
+        writeAppLockLockout(uid, { failedAttempts: nextAttempts, lockedUntilMs: nextLockedUntil });
+        setAppLockFailedAttempts(nextAttempts);
+        setAppLockLockedUntilMs(nextLockedUntil);
+        setAppLockError(null);
+        setAppLockInfo(null);
+      } else {
+        const remaining = APP_LOCK_MAX_ATTEMPTS - nextAttempts;
+        writeAppLockLockout(uid, { failedAttempts: nextAttempts, lockedUntilMs: 0 });
+        setAppLockFailedAttempts(nextAttempts);
+        setAppLockLockedUntilMs(0);
+        setAppLockError(`Incorrect PIN. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`);
+        setAppLockInfo(null);
+      }
+      return false;
+    },
+    [user?.id, appLockFailedAttempts, appLockLockedUntilMs, transactionPinHash],
+  );
+
+  const handleLockAppNow = useCallback(() => {
+    if (appLockMode === 'off') {
+      setToast('Turn on App Lock first');
+      return;
+    }
+    if (!transactionPinHash) {
+      setToast('Create a 4-digit PIN first to lock the app.');
+      return;
+    }
+    hiddenAtRef.current = 0;
+    setAppLockError(null);
+    setAppLockInfo(null);
+    setLocked(true);
+  }, [appLockMode, transactionPinHash]);
 
   const refreshHistoryFromDatabase = useCallback(async (userId: string) => {
     setIsLoadingHistory(true);
@@ -604,6 +716,15 @@ export function App() {
       setStage('auth');
       return;
     }
+    const savedMode = readAppLockMode(uid);
+    const savedLockout = readAppLockLockout(uid);
+    setAppLockMode(savedMode);
+    setAppLockFailedAttempts(savedLockout.failedAttempts);
+    setAppLockLockedUntilMs(savedLockout.lockedUntilMs);
+    setAppLockError(null);
+    setAppLockInfo(null);
+    setLocked(false);
+    hiddenAtRef.current = 0;
     setSessionSignedInAt(Date.now());
     setStage(result.pinHash ? 'app' : 'create_pin');
   };
@@ -1099,6 +1220,61 @@ export function App() {
 
   const verifyPin = (pin: string) => verifyTransactionPinHash(pin, transactionPinHash);
 
+  const displayTransactions = useMemo(
+    () => enrichTransactionsWithCatalog(transactions, vtuCatalog),
+    [transactions, vtuCatalog],
+  );
+  const displayReceipt = useMemo(
+    () => (activeReceipt ? enrichTransactionWithCatalog(activeReceipt, vtuCatalog) : null),
+    [activeReceipt, vtuCatalog],
+  );
+
+  const [forgotPinOpen, setForgotPinOpen] = useState(false);
+  const [forgotPinSecurity, setForgotPinSecurity] = useState<ForgotPinSecurityState>({
+    failedAttempts: 0,
+    lockedUntilMs: 0,
+    resendAvailableAtMs: 0,
+  });
+  const forgotPinOnSuccessRef = useRef<(() => void) | undefined>(undefined);
+  const openForgotPin = useCallback((onSuccess?: () => void) => {
+    forgotPinOnSuccessRef.current = onSuccess;
+    setForgotPinOpen(true);
+  }, []);
+  const closeForgotPin = useCallback(() => {
+    forgotPinOnSuccessRef.current = undefined;
+    setForgotPinOpen(false);
+  }, []);
+  const handleForgotPinCompleted = useCallback(() => {
+    const cb = forgotPinOnSuccessRef.current;
+    forgotPinOnSuccessRef.current = undefined;
+    setForgotPinOpen(false);
+    cb?.();
+  }, []);
+  const forgotPinContextValue = useMemo(
+    () => ({ openForgotPin, isForgotPinOpen: forgotPinOpen }),
+    [openForgotPin, forgotPinOpen],
+  );
+  const forgotPinModalNode = (
+    <ForgotPinModal
+      open={forgotPinOpen}
+      userId={user?.id}
+      securityState={forgotPinSecurity}
+      onUpdateSecurityState={setForgotPinSecurity}
+      onPinResetSuccess={(savedHash) => {
+        setTransactionPinHash(savedHash);
+        clearAppLockLockout(user?.id);
+        setAppLockFailedAttempts(0);
+        setAppLockLockedUntilMs(0);
+        setAppLockError(null);
+        setAppLockInfo('PIN reset successfully');
+        setPinError(null);
+        showToast('PIN reset successfully');
+      }}
+      onCompletedCallback={handleForgotPinCompleted}
+      onClose={closeForgotPin}
+    />
+  );
+
   const executePurchase = async (p: {
     serviceType: TransactionRecord['serviceType'];
     provider: string;
@@ -1222,24 +1398,37 @@ export function App() {
         method: 'POST',
         body,
       });
+      const localExtras: Array<{ label: string; value: string }> = [];
+      if (p.plan) localExtras.push({ label: 'Plan', value: p.plan });
+      if (p.quantity && p.quantity > 0) localExtras.push({ label: 'Quantity', value: String(p.quantity) });
+      if (p.meterType) {
+        localExtras.push({
+          label: 'Meter Type',
+          value: p.meterType.charAt(0).toUpperCase() + p.meterType.slice(1),
+        });
+      }
       const failureMsg = detectVtuPurchaseFailure(res);
     if (failureMsg) {
-      const failedTx: TransactionRecord = {
-        id: reference,
-        orderId: reference,
-        reference,
-        listKey: reference,
-        serviceType: p.serviceType,
-        provider: p.provider,
-        recipient: p.recipient,
-        amount: p.amount,
-        discountOrCashback: 0,
-        status: 'FAILED',
-        tokenOrDetails: failureMsg,
-        customerName: p.customerName,
-        title: `${p.title} Failed`,
-        createdAt: new Date().toLocaleString(),
-      };
+      const failedTx: TransactionRecord = enrichTransactionWithCatalog(
+        {
+          id: reference,
+          orderId: reference,
+          reference,
+          listKey: reference,
+          serviceType: p.serviceType,
+          provider: p.provider,
+          recipient: p.recipient,
+          amount: p.amount,
+          discountOrCashback: 0,
+          status: 'FAILED',
+          tokenOrDetails: failureMsg,
+          customerName: p.customerName,
+          title: `${p.title} Failed`,
+          createdAt: new Date().toLocaleString(),
+          extraFields: localExtras.length > 0 ? localExtras : undefined,
+        },
+        vtuCatalog,
+      );
       if (user.id) {
         const balRes = await gw<Array<{ wallet_balance?: number; cashback_balance?: number }>>(
           '/rest/v1/users',
@@ -1264,22 +1453,26 @@ export function App() {
     }
 
     const tokenOrDetails = 'Delivered instantly via Dr Data';
-    const tx: TransactionRecord = {
-      id: reference,
-      orderId: reference,
-      reference,
-      listKey: reference,
-      serviceType: p.serviceType,
-      provider: p.provider,
-      recipient: p.recipient,
-      amount: p.amount,
-      discountOrCashback: cashbackPreview,
-      status: 'SUCCESS',
-      tokenOrDetails,
-      customerName: p.customerName,
-      title: p.title,
-      createdAt: new Date().toLocaleString(),
-    };
+    const tx: TransactionRecord = enrichTransactionWithCatalog(
+      {
+        id: reference,
+        orderId: reference,
+        reference,
+        listKey: reference,
+        serviceType: p.serviceType,
+        provider: p.provider,
+        recipient: p.recipient,
+        amount: p.amount,
+        discountOrCashback: cashbackPreview,
+        status: 'SUCCESS',
+        tokenOrDetails,
+        customerName: p.customerName,
+        title: p.title,
+        createdAt: new Date().toLocaleString(),
+        extraFields: localExtras.length > 0 ? localExtras : undefined,
+      },
+      vtuCatalog,
+    );
     // Refresh authoritative balances and read-only transaction_history from public.users.
     if (user.id) {
       const balRes = await gw<Array<{ wallet_balance?: number; cashback_balance?: number }>>(
@@ -1987,6 +2180,20 @@ export function App() {
             placeholder="••••"
             className="w-full text-center tracking-[0.5em] text-xl rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-4 py-3 font-mono"
           />
+          <div className="flex justify-end -mt-2">
+            <button
+              type="button"
+              onClick={() =>
+                openForgotPin(() => {
+                  setEntryPin('');
+                  setPinError(null);
+                })
+              }
+              className="min-h-[36px] px-1 text-xs font-semibold text-brand hover:underline"
+            >
+              Forgot PIN?
+            </button>
+          </div>
           {pinError && <p className="text-xs text-red-500">{pinError}</p>}
           <button
             type="submit"
@@ -1996,12 +2203,62 @@ export function App() {
             {pinBusy ? 'Verifying...' : 'Unlock Account'}
           </button>
         </form>
+        {forgotPinModalNode}
         {toast && <ToastBanner message={toast} />}
       </div>
     );
   }
 
+  if (locked && user) {
+    return (
+      <ForgotPinContext.Provider value={forgotPinContextValue}>
+        <WebAppLockScreen
+          userName={user.fullName || 'User'}
+          lockedUntilMs={appLockLockedUntilMs}
+          errorMessage={appLockError}
+          infoMessage={appLockInfo}
+          onUnlockPin={async (pin) => {
+            const ok = await verifyAppLockPin(pin);
+            if (ok) {
+              hiddenAtRef.current = 0;
+              setLocked(false);
+              setAppLockError(null);
+              setAppLockInfo(null);
+            }
+            return ok;
+          }}
+          onOpenForgotPin={openForgotPin}
+          onClearMessages={() => {
+            setAppLockError(null);
+            setAppLockInfo(null);
+          }}
+          onLogout={async () => {
+            await gw('/auth/v1/logout', { method: 'POST', skipRefresh: true });
+            clearSessionTokens();
+            setSessionSignedInAt(null);
+            setRecoveryAccessToken(null);
+            setRecoveryRefreshToken(null);
+            setTransactionPinHash('');
+            setTransactions([]);
+            setHistoryError(null);
+            setPinError(null);
+            setLocked(false);
+            setAppLockError(null);
+            setAppLockInfo(null);
+            hiddenAtRef.current = 0;
+            setUser(null);
+            setAuthMode('login');
+            setStage('auth');
+          }}
+        />
+        {forgotPinModalNode}
+        {toast && <ToastBanner message={toast} />}
+      </ForgotPinContext.Provider>
+    );
+  }
+
   return (
+    <ForgotPinContext.Provider value={forgotPinContextValue}>
     <div className="min-h-screen flex bg-[#F7F9FC] dark:bg-[#0A192F]">
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex flex-col w-64 shrink-0 border-r border-slate-200 dark:border-navy-outline bg-white dark:bg-navy-surface">
@@ -2125,9 +2382,11 @@ export function App() {
               {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
             <button
-              onClick={() => setLocked(true)}
-              className="p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-navy-card"
-              title="Lock App Now"
+              onClick={handleLockAppNow}
+              disabled={appLockMode === 'off' || !transactionPinHash}
+              className="p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-navy-card disabled:opacity-40 disabled:cursor-not-allowed"
+              title={appLockMode === 'off' ? 'Turn on App Lock first' : 'Lock App Now'}
+              aria-label={appLockMode === 'off' ? 'Turn on App Lock first' : 'Lock App Now'}
             >
               <Lock className="w-4 h-4" />
             </button>
@@ -2275,28 +2534,38 @@ export function App() {
                       View All
                     </button>
                   </div>
-                  {transactions.length === 0 ? (
+                  {displayTransactions.length === 0 ? (
                     <p className="text-sm text-slate-500 py-8 text-center">
                       No transactions yet. Try buying airtime, data, or paying a bill.
                     </p>
                   ) : (
-                    transactions.slice(0, 5).map((tx) => (
-                      <div
-                        key={tx.listKey || tx.orderId || tx.reference || tx.id}
-                        onClick={() => setActiveReceipt(tx)}
-                        className="cursor-pointer rounded-xl hover:bg-slate-50 dark:hover:bg-navy-card p-3 flex items-center gap-3"
-                      >
-                        {tx.provider && <ProviderBadge code={tx.provider} size="sm" />}
-                        <div className="flex-1 min-w-0">
-                          <div className="font-semibold text-sm truncate">{tx.title || 'Transaction'}</div>
-                          {tx.recipient && <div className="text-xs text-slate-500 truncate">{tx.recipient}</div>}
+                    displayTransactions.slice(0, 5).map((tx) => {
+                      const planHint = tx.extraFields?.find(
+                        (f) => f.label.toLowerCase() === 'plan' && f.value.trim(),
+                      )?.value.trim();
+                      const showPlanHint =
+                        planHint && !(tx.title || '').toLowerCase().includes(planHint.split(' (')[0].toLowerCase())
+                          ? planHint
+                          : undefined;
+                      const subtitle = [showPlanHint, tx.recipient].filter(Boolean).join(' • ');
+                      return (
+                        <div
+                          key={tx.listKey || tx.orderId || tx.reference || tx.id}
+                          onClick={() => setActiveReceipt(tx)}
+                          className="cursor-pointer rounded-xl hover:bg-slate-50 dark:hover:bg-navy-card p-3 flex items-center gap-3"
+                        >
+                          {tx.provider && <ProviderBadge code={tx.provider} size="sm" />}
+                          <div className="flex-1 min-w-0">
+                            <div className="font-semibold text-sm truncate">{tx.title || 'Transaction'}</div>
+                            {subtitle && <div className="text-xs text-slate-500 truncate">{subtitle}</div>}
+                          </div>
+                          <div className="font-bold text-sm font-tabular">
+                            {(tx.serviceType || '').toUpperCase() === 'WALLET_FUNDING' ? '+' : '-'}
+                            {formatNaira(tx.amount)}
+                          </div>
                         </div>
-                        <div className="font-bold text-sm font-tabular">
-                          {(tx.serviceType || '').toUpperCase() === 'WALLET_FUNDING' ? '+' : '-'}
-                          {formatNaira(tx.amount)}
-                        </div>
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
 
@@ -2366,7 +2635,7 @@ export function App() {
           )}
           {page === 'history' && user && (
             <HistoryView
-              transactions={transactions}
+              transactions={displayTransactions}
               isLoading={isLoadingHistory}
               error={historyError}
               onRefresh={() => {
@@ -2439,6 +2708,10 @@ export function App() {
             <SecurityView
               user={user}
               darkMode={darkMode}
+              appLockMode={appLockMode}
+              hasTransactionPin={Boolean(transactionPinHash)}
+              appLockLockedUntilMs={appLockLockedUntilMs}
+              appLockError={appLockError}
               isCreatingPermanent={isCreatingPermanent}
               permanentError={permanentError}
               isUploadingAvatar={isUploadingAvatar}
@@ -2446,7 +2719,34 @@ export function App() {
               onBack={() => setPage('home')}
               onCreatePermanent={handleCreatePermanentAccount}
               onToggleDark={() => setDarkMode(!darkMode)}
-              onLockNow={() => setLocked(true)}
+              onLockNow={handleLockAppNow}
+              onSetAppLockMode={(mode) => {
+                writeAppLockMode(user.id, mode);
+                setAppLockMode(mode);
+                if (mode === 'off') setLocked(false);
+                setAppLockError(null);
+                setAppLockInfo(null);
+                showToast(mode === 'off' ? 'App Lock turned off.' : 'App Lock set to PIN.');
+              }}
+              onVerifyPinWithLockout={verifyAppLockPin}
+              onCreatePinForAppLock={async (pinVal, confirmVal) => {
+                if (pinVal.length !== 4 || !/^\d{4}$/.test(pinVal)) {
+                  return 'PIN must be exactly 4 digits.';
+                }
+                if (pinVal !== confirmVal) {
+                  return 'PIN confirmation does not match.';
+                }
+                if (!user.id) return 'Session expired. Please sign in again.';
+                const hashed = await hashTransactionPin(pinVal);
+                const saveRes = await saveTransactionPinHash(user.id, hashed);
+                if (!saveRes.ok) {
+                  return saveRes.error ?? 'Could not save transaction PIN.';
+                }
+                setTransactionPinHash(hashed);
+                showToast('4-digit Transaction PIN saved.');
+                return null;
+              }}
+              onClearAppLockError={() => setAppLockError(null)}
               onChangePin={async (oldP, newP) => {
                 if (!user.id) return showToast('Session expired. Please sign in again.');
                 if (newP.length !== 4) return showToast('New PIN must be exactly 4 digits.');
@@ -2505,6 +2805,7 @@ export function App() {
                 });
                 if (!res.ok) return showToast(res.error ?? 'Could not delete account.');
                 clearSessionTokens();
+                clearAppLockData(user.id);
                 setSessionSignedInAt(null);
                 setRecoveryAccessToken(null);
                 setRecoveryRefreshToken(null);
@@ -2512,6 +2813,13 @@ export function App() {
                 setTransactions([]);
                 setHistoryError(null);
                 setPinError(null);
+                setLocked(false);
+                setAppLockMode('off');
+                setAppLockFailedAttempts(0);
+                setAppLockLockedUntilMs(0);
+                setAppLockError(null);
+                setAppLockInfo(null);
+                hiddenAtRef.current = 0;
                 setUser(null);
                 setAuthMode('login');
                 setStage('auth');
@@ -2527,6 +2835,10 @@ export function App() {
                 setTransactions([]);
                 setHistoryError(null);
                 setPinError(null);
+                setLocked(false);
+                setAppLockError(null);
+                setAppLockInfo(null);
+                hiddenAtRef.current = 0;
                 setUser(null);
                 setAuthMode('login');
                 setStage('auth');
@@ -2541,41 +2853,7 @@ export function App() {
         </footer>
       </div>
 
-      {/* App Lock Overlay */}
-      {locked && (
-        <div className="fixed inset-0 z-50 bg-[#F7F9FC]/95 dark:bg-[#0A192F]/95 backdrop-blur flex items-center justify-center p-6">
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              const ok = await verifyTransactionPinHash(lockPin, transactionPinHash);
-              if (ok) {
-                setLocked(false);
-                setLockPin('');
-              } else {
-                showToast('Incorrect PIN');
-                setLockPin('');
-              }
-            }}
-            className="w-full max-w-sm rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-6 space-y-4 text-center shadow-2xl"
-          >
-            <div className="flex justify-center"><DrDataLogo size={52} /></div>
-            <h2 className="font-bold text-xl">Dr Data Locked</h2>
-            <p className="text-xs text-slate-500">Enter your 4-digit PIN to resume</p>
-            <input
-              type="password"
-              maxLength={4}
-              autoFocus
-              value={lockPin}
-              onChange={(e) => setLockPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-              placeholder="••••"
-              className="w-full text-center tracking-[0.5em] text-xl font-mono rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-4 py-3"
-            />
-            <button type="submit" className="w-full rounded-xl bg-brand text-white py-3 text-sm font-semibold">
-              Unlock
-            </button>
-          </form>
-        </div>
-      )}
+
 
       {isPurchasingVtu && (
         <div
@@ -2612,8 +2890,8 @@ export function App() {
         </div>
       )}
 
-      {activeReceipt && (
-        <ReceiptModal tx={activeReceipt} onClose={() => setActiveReceipt(null)} onToast={showToast} />
+      {displayReceipt && (
+        <ReceiptModal tx={displayReceipt} onClose={() => setActiveReceipt(null)} onToast={showToast} />
       )}
       {walletToast && (
         <div
@@ -2629,8 +2907,10 @@ export function App() {
           <span>{walletToast}</span>
         </div>
       )}
+      {forgotPinModalNode}
       {toast && <ToastBanner message={toast} />}
     </div>
+    </ForgotPinContext.Provider>
   );
 }
 

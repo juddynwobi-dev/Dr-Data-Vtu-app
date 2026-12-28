@@ -2,6 +2,7 @@ package com.example.data.remote
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -50,6 +51,11 @@ data class RemoteForumReport(
     val createdAtIso: String
 )
 
+data class RemoteForumSettings(
+    val isLocked: Boolean,
+    val lockedMessage: String
+)
+
 /**
  * Supabase REST gateway client for the Community Forum.
  * Does not send user_id or author_name on inserts: database triggers set them from auth.uid().
@@ -59,6 +65,12 @@ object ForumService {
 
     const val TABLE_NOT_READY_MESSAGE =
         "Forum database tables are not set up yet. Run the forum SQL script in Supabase to enable posts, replies, likes, and reports."
+
+    const val DEFAULT_FORUM_LOCKED_MESSAGE = "The forum is locked. Only admins can post."
+    const val LOCKED_MESSAGE_MAX_LENGTH = 200
+
+    fun isForumLockedError(message: String?): Boolean =
+        message?.contains("the forum is locked", ignoreCase = true) == true
 
     private fun isMissingTableError(code: Int, rawBody: String): Boolean {
         val lower = rawBody.lowercase()
@@ -441,6 +453,64 @@ object ForumService {
         if (rows != null && rows.isEmpty()) {
             throw GatewayException(403, "Only an admin can update report status.")
         }
+    }
+
+    suspend fun fetchForumSettings(): Result<RemoteForumSettings> = runCatching {
+        val resp = SupabaseService.gw(
+            path = "/rest/v1/forum_settings",
+            method = "GET",
+            query = mapOf(
+                "id" to "eq.true",
+                "select" to "is_locked,locked_message"
+            )
+        )
+        if (!resp.isSuccessful) {
+            throw GatewayException(resp.code, extractMessage(resp.body, resp.code, "Could not load forum lock status."))
+        }
+        val rows = parseArray(resp.body)
+        val obj = rows?.firstOrNull() as? JsonObject
+        val isLocked = (obj?.get("is_locked") as? JsonPrimitive)?.booleanOrNull ?: false
+        val lockedMessage = (obj?.get("locked_message") as? JsonPrimitive)
+            ?.contentOrNull
+            ?.trim()
+            .orEmpty()
+            .take(LOCKED_MESSAGE_MAX_LENGTH)
+        RemoteForumSettings(isLocked = isLocked, lockedMessage = lockedMessage)
+    }
+
+    suspend fun updateForumSettings(isLocked: Boolean, lockedMessage: String): Result<RemoteForumSettings> = runCatching {
+        val cleanMessage = if (isLocked) lockedMessage.trim().take(LOCKED_MESSAGE_MAX_LENGTH) else ""
+        val payload = buildJsonObject {
+            put("is_locked", isLocked)
+            if (cleanMessage.isBlank()) {
+                put("locked_message", JsonNull)
+            } else {
+                put("locked_message", cleanMessage)
+            }
+        }
+        val resp = SupabaseService.gw(
+            path = "/rest/v1/forum_settings",
+            method = "PATCH",
+            query = mapOf("id" to "eq.true"),
+            prefer = "return=representation",
+            body = payload
+        )
+        if (!resp.isSuccessful) {
+            throw GatewayException(resp.code, extractMessage(resp.body, resp.code, "Only an admin can change the forum lock."))
+        }
+        val rows = parseArray(resp.body)
+        if (rows != null && rows.isEmpty()) {
+            throw GatewayException(403, "Only an admin can change the forum lock.")
+        }
+        val updated = rows?.firstOrNull() as? JsonObject
+        RemoteForumSettings(
+            isLocked = (updated?.get("is_locked") as? JsonPrimitive)?.booleanOrNull ?: isLocked,
+            lockedMessage = (updated?.get("locked_message") as? JsonPrimitive)
+                ?.contentOrNull
+                ?.trim()
+                .orEmpty()
+                .take(LOCKED_MESSAGE_MAX_LENGTH)
+        )
     }
 
     fun formatTimestamp(iso: String): String {

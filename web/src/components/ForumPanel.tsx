@@ -2,7 +2,10 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Flag,
   Heart,
+  Lock,
+  LockOpen,
   MessageSquare,
+  MoreVertical,
   Pencil,
   Pin,
   RefreshCw,
@@ -15,16 +18,20 @@ import { FORUM_LIMITS, type ForumReply, type ForumReport, type ForumTopic } from
 import {
   createForumPost,
   createForumReply,
+  DEFAULT_FORUM_LOCKED_MESSAGE,
   deleteForumPost,
   deleteForumReply,
   fetchForumReports,
+  fetchForumSettings,
   fetchForumTopics,
+  isForumLockedError,
   setForumLike,
   setForumPostPinned,
   submitForumReport,
   updateForumPost,
   updateForumReply,
   updateForumReportStatus,
+  updateForumSettings,
 } from '../lib/forum';
 
 const CATEGORIES = ['All', 'Announcements', 'Integrations', 'Troubleshooting', 'General'] as const;
@@ -180,10 +187,17 @@ export const ForumPanel: React.FC<{
 }> = ({ currentUserId, currentUserAvatarUrl, currentUserName = 'Member', onToast }) => {
   const [topics, setTopics] = useState<ForumTopic[]>([]);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [isLocked, setIsLocked] = useState(false);
+  const [lockedMessage, setLockedMessage] = useState('');
+  const [isUpdatingLock, setIsUpdatingLock] = useState(false);
+  const [adminMenuOpen, setAdminMenuOpen] = useState(false);
+  const [lockModalOpen, setLockModalOpen] = useState(false);
+  const [lockMessageDraft, setLockMessageDraft] = useState('');
   const [isLoading, setIsLoading] = useState(true);
   const [isBusy, setIsBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [cat, setCat] = useState<string>('All');
+  const canWrite = !isLocked || isAdmin;
 
   // Create form
   const [title, setTitle] = useState('');
@@ -244,19 +258,37 @@ export const ForumPanel: React.FC<{
   const [reportsLoading, setReportsLoading] = useState(false);
   const [reportsError, setReportsError] = useState<string | null>(null);
 
+  const refreshLockState = useCallback(async () => {
+    if (!currentUserId.trim()) return;
+    const settingsRes = await fetchForumSettings();
+    if (settingsRes.ok) {
+      setIsLocked(settingsRes.settings.isLocked);
+      setLockedMessage(settingsRes.settings.isLocked ? settingsRes.settings.lockedMessage : '');
+    }
+  }, [currentUserId]);
+
   const loadForum = useCallback(async () => {
     if (!currentUserId.trim()) {
       setTopics([]);
       setIsAdmin(false);
+      setIsLocked(false);
+      setLockedMessage('');
       setIsLoading(false);
       setError('Please sign in to access the Community Forum.');
       return;
     }
     setIsLoading(true);
     setError(null);
-    const res = await fetchForumTopics(currentUserId);
+    const [res, settingsRes] = await Promise.all([
+      fetchForumTopics(currentUserId),
+      fetchForumSettings(),
+    ]);
     setIsLoading(false);
     setIsAdmin(res.isAdmin);
+    if (settingsRes.ok) {
+      setIsLocked(settingsRes.settings.isLocked);
+      setLockedMessage(settingsRes.settings.isLocked ? settingsRes.settings.lockedMessage : '');
+    }
     if (!res.ok) {
       setError(res.error ?? 'Could not load forum posts.');
       return;
@@ -286,12 +318,52 @@ export const ForumPanel: React.FC<{
     }
   }, [isAdmin, loadReports]);
 
+  useEffect(() => {
+    if (!canWrite) {
+      setOpenMenuKey(null);
+      setEditingPost(null);
+      setEditingReply(null);
+      setReplyTargets({});
+    }
+  }, [canWrite]);
+
   const allowedPostCategories = isAdmin
     ? ['Announcements', 'Integrations', 'Troubleshooting', 'General']
     : ['Integrations', 'Troubleshooting', 'General'];
 
   const visible = cat === 'All' ? topics : topics.filter((t) => t.category === cat);
   const openReportsCount = reports.filter((r) => r.status === 'open').length;
+
+  const handleForumMutationError = (msg: string, updateBanner = false) => {
+    if (updateBanner && !isForumLockedError(msg)) {
+      setError(msg);
+    }
+    onToast(msg);
+    if (isForumLockedError(msg)) {
+      setEditingPost(null);
+      setEditingReply(null);
+      setOpenMenuKey(null);
+      setReplyTargets({});
+      void refreshLockState();
+    }
+  };
+
+  const handleSetForumLocked = async (nextLocked: boolean, message: string) => {
+    if (!isAdmin) {
+      return onToast('Only an admin can change the forum lock.');
+    }
+    setIsUpdatingLock(true);
+    const res = await updateForumSettings(nextLocked, message);
+    setIsUpdatingLock(false);
+    if (!res.ok || !res.settings) {
+      return onToast(res.error ?? 'Could not update forum lock status.');
+    }
+    setIsLocked(res.settings.isLocked);
+    setLockedMessage(res.settings.isLocked ? res.settings.lockedMessage : '');
+    setLockModalOpen(false);
+    setLockMessageDraft('');
+    onToast(res.settings.isLocked ? 'Forum locked' : 'Forum unlocked');
+  };
 
   const handleCreatePost = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -307,8 +379,7 @@ export const ForumPanel: React.FC<{
     const res = await createForumPost(cleanTitle, postCategory, cleanBody);
     setIsBusy(false);
     if (!res.ok) {
-      setError(res.error ?? 'Could not publish post.');
-      return onToast(res.error ?? 'Could not publish post.');
+      return handleForumMutationError(res.error ?? 'Could not publish post.', true);
     }
     setTitle('');
     setBody('');
@@ -322,7 +393,7 @@ export const ForumPanel: React.FC<{
     setIsBusy(true);
     const res = await updateForumPost(editingPost.id, editTitle, editCategory, editBody);
     setIsBusy(false);
-    if (!res.ok) return onToast(res.error ?? 'Could not update post.');
+    if (!res.ok) return handleForumMutationError(res.error ?? 'Could not update post.');
     setEditingPost(null);
     onToast('Post updated');
     await loadForum();
@@ -370,13 +441,14 @@ export const ForumPanel: React.FC<{
     setIsBusy(true);
     const res = await createForumReply(postId, payload);
     setIsBusy(false);
-    if (!res.ok) return onToast(res.error ?? 'Could not send message.');
+    if (!res.ok) return handleForumMutationError(res.error ?? 'Could not send message.');
     setReplyDrafts((prev) => ({ ...prev, [postId]: '' }));
     setReplyTargets((prev) => ({ ...prev, [postId]: null }));
     await loadForum();
   };
 
   const activateReplyTarget = (postId: string, target: ReplyTarget) => {
+    if (!canWrite) return;
     setOpenMenuKey(null);
     setReplyTargets((prev) => ({ ...prev, [postId]: target }));
     window.setTimeout(() => {
@@ -390,7 +462,7 @@ export const ForumPanel: React.FC<{
     setIsBusy(true);
     const res = await updateForumReply(editingReply.id, editReplyBody);
     setIsBusy(false);
-    if (!res.ok) return onToast(res.error ?? 'Could not update reply.');
+    if (!res.ok) return handleForumMutationError(res.error ?? 'Could not update reply.');
     setEditingReply(null);
     onToast('Reply updated');
     await loadForum();
@@ -420,9 +492,26 @@ export const ForumPanel: React.FC<{
 
   return (
     <div className="space-y-4">
+      {isLocked && (
+        <div
+          role="status"
+          className="rounded-2xl border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 flex items-start gap-3"
+        >
+          <Lock className="w-5 h-5 text-amber-700 dark:text-amber-300 shrink-0 mt-0.5" />
+          <div className="space-y-0.5 text-sm">
+            <div className="font-bold text-amber-900 dark:text-amber-200">Forum locked</div>
+            <p className="text-xs text-amber-800 dark:text-amber-200/90">
+              {lockedMessage.trim() || DEFAULT_FORUM_LOCKED_MESSAGE}
+            </p>
+          </div>
+        </div>
+      )}
+
       <div className="rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="font-bold text-sm">Start a Community Topic</h3>
+          <h3 className="font-bold text-sm">
+            {canWrite ? 'Start a Community Topic' : 'Community Forum'}
+          </h3>
           <div className="flex items-center gap-2">
             {isAdmin && (
               <button
@@ -446,62 +535,117 @@ export const ForumPanel: React.FC<{
               <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
               Refresh
             </button>
+            {isAdmin && (
+              <div className="relative">
+                <button
+                  type="button"
+                  aria-label="Forum options"
+                  disabled={isUpdatingLock}
+                  onClick={() => setAdminMenuOpen((prev) => !prev)}
+                  className="inline-flex items-center justify-center rounded-xl border border-slate-300 dark:border-navy-outline p-1.5 hover:bg-slate-50 dark:hover:bg-navy-card disabled:opacity-50"
+                >
+                  <MoreVertical className="w-4 h-4" />
+                </button>
+                {adminMenuOpen && (
+                  <>
+                    <div className="fixed inset-0 z-30" onClick={() => setAdminMenuOpen(false)} />
+                    <div className="absolute right-0 top-full mt-1 z-40 rounded-xl bg-white dark:bg-navy-card border border-slate-200 dark:border-navy-outline shadow-xl py-1 min-w-[200px]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAdminMenuOpen(false);
+                          if (isLocked) {
+                            void handleSetForumLocked(false, '');
+                          } else {
+                            setLockMessageDraft('');
+                            setLockModalOpen(true);
+                          }
+                        }}
+                        className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-navy-outline"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          {isLocked ? (
+                            <LockOpen className="w-3.5 h-3.5 text-brand" />
+                          ) : (
+                            <Lock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                          )}
+                          {isLocked ? 'Unlock forum' : 'Lock forum'}
+                        </span>
+                        <span
+                          className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
+                            isLocked ? 'bg-amber-500' : 'bg-slate-300 dark:bg-slate-600'
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                              isLocked ? 'translate-x-4' : 'translate-x-1'
+                            }`}
+                          />
+                        </span>
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
           </div>
         </div>
-        <form onSubmit={handleCreatePost} className="space-y-2.5">
-          <div className="space-y-1">
-            <input
-              value={title}
-              maxLength={FORUM_LIMITS.titleMax}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="Topic title..."
-              className="w-full rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-4 py-2 text-sm"
-            />
-            <div className="text-[11px] text-slate-400 text-right">
-              {title.length}/{FORUM_LIMITS.titleMax}
+        {canWrite && (
+          <form onSubmit={handleCreatePost} className="space-y-2.5">
+            <div className="space-y-1">
+              <input
+                value={title}
+                maxLength={FORUM_LIMITS.titleMax}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="Topic title..."
+                className="w-full rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-4 py-2 text-sm"
+              />
+              <div className="text-[11px] text-slate-400 text-right">
+                {title.length}/{FORUM_LIMITS.titleMax}
+              </div>
             </div>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {allowedPostCategories.map((c) => (
-              <button
-                key={c}
-                type="button"
-                onClick={() => setPostCategory(c)}
-                className={`px-3 py-1 rounded-full text-xs font-semibold ${
-                  postCategory === c
-                    ? 'bg-brand text-white'
-                    : 'bg-slate-100 dark:bg-navy-card text-slate-600 dark:text-slate-300'
-                }`}
-              >
-                {c}
-              </button>
-            ))}
-          </div>
-          <div className="space-y-1">
-            <textarea
-              value={body}
-              maxLength={FORUM_LIMITS.bodyMax}
-              onChange={(e) => setBody(e.target.value)}
-              placeholder="Share your integration question or tip..."
-              rows={3}
-              className="w-full rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-4 py-2 text-sm"
-            />
-            <div className="text-[11px] text-slate-400 text-right">
-              {body.length}/{FORUM_LIMITS.bodyMax}
+            <div className="flex flex-wrap gap-1.5">
+              {allowedPostCategories.map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  onClick={() => setPostCategory(c)}
+                  className={`px-3 py-1 rounded-full text-xs font-semibold ${
+                    postCategory === c
+                      ? 'bg-brand text-white'
+                      : 'bg-slate-100 dark:bg-navy-card text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {c}
+                </button>
+              ))}
             </div>
-          </div>
-          <button
-            type="submit"
-            disabled={
-              isBusy ||
-              title.trim().length < FORUM_LIMITS.titleMin ||
-              body.trim().length < FORUM_LIMITS.bodyMin
-            }
-            className="rounded-xl bg-brand text-white px-4 py-2 text-xs font-semibold disabled:opacity-50"
-          >
-            {isBusy ? 'Publishing...' : 'Publish Topic'}
-          </button>
-        </form>
+            <div className="space-y-1">
+              <textarea
+                value={body}
+                maxLength={FORUM_LIMITS.bodyMax}
+                onChange={(e) => setBody(e.target.value)}
+                placeholder="Share your integration question or tip..."
+                rows={3}
+                className="w-full rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-4 py-2 text-sm"
+              />
+              <div className="text-[11px] text-slate-400 text-right">
+                {body.length}/{FORUM_LIMITS.bodyMax}
+              </div>
+            </div>
+            <button
+              type="submit"
+              disabled={
+                isBusy ||
+                title.trim().length < FORUM_LIMITS.titleMin ||
+                body.trim().length < FORUM_LIMITS.bodyMin
+              }
+              className="rounded-xl bg-brand text-white px-4 py-2 text-xs font-semibold disabled:opacity-50"
+            >
+              {isBusy ? 'Publishing...' : 'Publish Topic'}
+            </button>
+          </form>
+        )}
       </div>
 
       <div className="flex flex-wrap gap-2">
@@ -562,10 +706,13 @@ export const ForumPanel: React.FC<{
                 <div
                   className="relative space-y-2.5 select-text"
                   onContextMenu={(e) => {
+                    if (!canWrite) return;
                     e.preventDefault();
                     setOpenMenuKey(postMenuKey);
                   }}
-                  onTouchStart={() => startLongPress(postMenuKey)}
+                  onTouchStart={() => {
+                    if (canWrite) startLongPress(postMenuKey);
+                  }}
                   onTouchEnd={clearLongPress}
                   onTouchMove={clearLongPress}
                   onTouchCancel={clearLongPress}
@@ -593,10 +740,10 @@ export const ForumPanel: React.FC<{
                   <p className="text-sm text-slate-600 dark:text-slate-300 whitespace-pre-wrap break-words">
                     {renderLinkifiedText(t.body)}
                   </p>
-                  {openMenuKey === postMenuKey && (
+                  {canWrite && openMenuKey === postMenuKey && (
                     <div className="fixed inset-0 z-30" onClick={() => setOpenMenuKey(null)} />
                   )}
-                  {openMenuKey === postMenuKey && (
+                  {canWrite && openMenuKey === postMenuKey && (
                     <div className="absolute left-0 top-full mt-1 z-40 rounded-xl bg-white dark:bg-navy-card border border-slate-200 dark:border-navy-outline shadow-xl py-1 min-w-[120px]">
                       <button
                         type="button"
@@ -630,7 +777,7 @@ export const ForumPanel: React.FC<{
                         <Pin className={`w-4 h-4 ${t.isPinned ? 'text-brand fill-brand' : ''}`} />
                       </button>
                     )}
-                    {isOwner && (
+                    {isOwner && canWrite && (
                       <button
                         type="button"
                         onClick={() => {
@@ -709,10 +856,13 @@ export const ForumPanel: React.FC<{
                             : 'rounded-2xl rounded-tl-sm bg-slate-50 dark:bg-navy-card'
                         }`}
                         onContextMenu={(e) => {
+                          if (!canWrite) return;
                           e.preventDefault();
                           setOpenMenuKey(replyMenuKey);
                         }}
-                        onTouchStart={() => startLongPress(replyMenuKey)}
+                        onTouchStart={() => {
+                          if (canWrite) startLongPress(replyMenuKey);
+                        }}
                         onTouchEnd={clearLongPress}
                         onTouchMove={clearLongPress}
                         onTouchCancel={clearLongPress}
@@ -725,7 +875,7 @@ export const ForumPanel: React.FC<{
                             </span>
                           </div>
                           <div className="flex items-center gap-0.5 shrink-0">
-                            {isReplyOwner && (
+                            {isReplyOwner && canWrite && (
                               <button
                                 type="button"
                                 onClick={() => {
@@ -775,10 +925,10 @@ export const ForumPanel: React.FC<{
                           </div>
                         )}
                         <p className="whitespace-pre-wrap break-words">{renderLinkifiedText(parsed.messageBody)}</p>
-                        {openMenuKey === replyMenuKey && (
+                        {canWrite && openMenuKey === replyMenuKey && (
                           <div className="fixed inset-0 z-30" onClick={() => setOpenMenuKey(null)} />
                         )}
-                        {openMenuKey === replyMenuKey && (
+                        {canWrite && openMenuKey === replyMenuKey && (
                           <div className="absolute left-2 top-full mt-1 z-40 rounded-xl bg-white dark:bg-navy-card border border-slate-200 dark:border-navy-outline shadow-xl py-1 min-w-[120px]">
                             <button
                               type="button"
@@ -808,59 +958,61 @@ export const ForumPanel: React.FC<{
                   );
                 })}
 
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void handleAddReply(t.id);
-                  }}
-                  className="space-y-1.5"
-                >
-                  {activeTarget && (
-                    <div className="ml-10 flex items-center justify-between gap-2 rounded-xl bg-brand-light/50 dark:bg-brand-dark/30 border-l-[3px] border-brand px-3 py-1.5 text-[11px]">
-                      <div className="min-w-0">
-                        <div className="font-bold text-brand truncate">Replying to {activeTarget.author}</div>
-                        <div className="text-slate-500 dark:text-slate-300 truncate">{activeTarget.snippet}</div>
+                {canWrite && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void handleAddReply(t.id);
+                    }}
+                    className="space-y-1.5"
+                  >
+                    {activeTarget && (
+                      <div className="ml-10 flex items-center justify-between gap-2 rounded-xl bg-brand-light/50 dark:bg-brand-dark/30 border-l-[3px] border-brand px-3 py-1.5 text-[11px]">
+                        <div className="min-w-0">
+                          <div className="font-bold text-brand truncate">Replying to {activeTarget.author}</div>
+                          <div className="text-slate-500 dark:text-slate-300 truncate">{activeTarget.snippet}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setReplyTargets((prev) => ({ ...prev, [t.id]: null }))}
+                          aria-label="Cancel reply"
+                          className="p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-navy-outline shrink-0"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
                       </div>
+                    )}
+                    <div className="flex items-center gap-2">
+                      <ForumAvatar
+                        name={currentUserName}
+                        avatarUrl={currentUserAvatarUrl}
+                        sizeClass="w-8 h-8"
+                        textClass="text-[11px]"
+                      />
+                      <input
+                        ref={(el) => {
+                          composerRefs.current[t.id] = el;
+                        }}
+                        value={draft}
+                        maxLength={FORUM_LIMITS.replyMax}
+                        onChange={(e) => setReplyDrafts((prev) => ({ ...prev, [t.id]: e.target.value }))}
+                        placeholder={activeTarget ? 'Write a reply...' : 'Write a message...'}
+                        className="flex-1 rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-3 py-2 text-xs"
+                      />
                       <button
-                        type="button"
-                        onClick={() => setReplyTargets((prev) => ({ ...prev, [t.id]: null }))}
-                        aria-label="Cancel reply"
-                        className="p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-navy-outline shrink-0"
+                        type="submit"
+                        disabled={isBusy || draft.trim().length < FORUM_LIMITS.replyMin}
+                        className="rounded-xl bg-slate-100 dark:bg-navy-card px-3 py-2 disabled:opacity-50"
+                        aria-label="Send message"
                       >
-                        <X className="w-3.5 h-3.5" />
+                        <Send className="w-3.5 h-3.5" />
                       </button>
                     </div>
-                  )}
-                  <div className="flex items-center gap-2">
-                    <ForumAvatar
-                      name={currentUserName}
-                      avatarUrl={currentUserAvatarUrl}
-                      sizeClass="w-8 h-8"
-                      textClass="text-[11px]"
-                    />
-                    <input
-                      ref={(el) => {
-                        composerRefs.current[t.id] = el;
-                      }}
-                      value={draft}
-                      maxLength={FORUM_LIMITS.replyMax}
-                      onChange={(e) => setReplyDrafts((prev) => ({ ...prev, [t.id]: e.target.value }))}
-                      placeholder={activeTarget ? 'Write a reply...' : 'Write a message...'}
-                      className="flex-1 rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-3 py-2 text-xs"
-                    />
-                    <button
-                      type="submit"
-                      disabled={isBusy || draft.trim().length < FORUM_LIMITS.replyMin}
-                      className="rounded-xl bg-slate-100 dark:bg-navy-card px-3 py-2 disabled:opacity-50"
-                      aria-label="Send message"
-                    >
-                      <Send className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                  <div className="text-[11px] text-slate-400 text-right">
-                    {draft.length}/{FORUM_LIMITS.replyMax}
-                  </div>
-                </form>
+                    <div className="text-[11px] text-slate-400 text-right">
+                      {draft.length}/{FORUM_LIMITS.replyMax}
+                    </div>
+                  </form>
+                )}
               </div>
             );
           })}
@@ -1127,6 +1279,64 @@ export const ForumPanel: React.FC<{
               </div>
             )}
           </div>
+        </div>
+      )}
+      {/* Admin Lock Forum Modal */}
+      {lockModalOpen && isAdmin && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleSetForumLocked(true, lockMessageDraft);
+            }}
+            className="w-full max-w-md rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-5 space-y-3 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-base">Lock forum</h3>
+              <button
+                type="button"
+                disabled={isUpdatingLock}
+                onClick={() => setLockModalOpen(false)}
+                className="p-1"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-500">
+              While locked, members can still read, like, report, and delete their own messages. Admins keep every option.
+            </p>
+            <div className="space-y-1">
+              <textarea
+                value={lockMessageDraft}
+                maxLength={FORUM_LIMITS.lockedMessageMax}
+                onChange={(e) => setLockMessageDraft(e.target.value)}
+                rows={3}
+                disabled={isUpdatingLock}
+                placeholder="The forum is paused while we remove off-topic posts."
+                className="w-full rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-3 py-2 text-sm"
+              />
+              <div className="text-[11px] text-slate-400 text-right">
+                {lockMessageDraft.length}/{FORUM_LIMITS.lockedMessageMax}
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={isUpdatingLock}
+                onClick={() => setLockModalOpen(false)}
+                className="rounded-xl border border-slate-300 dark:border-navy-outline px-4 py-2 text-xs font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isUpdatingLock}
+                className="rounded-xl bg-amber-600 text-white px-4 py-2 text-xs font-semibold disabled:opacity-50"
+              >
+                {isUpdatingLock ? 'Locking...' : 'Lock forum'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

@@ -4,6 +4,18 @@ import { gw } from './gateway';
 export const FORUM_TABLE_NOT_READY_MESSAGE =
   'Forum database tables are not set up yet. Run the forum SQL script in Supabase to enable posts, replies, likes, and reports.';
 
+export const DEFAULT_FORUM_LOCKED_MESSAGE = 'The forum is locked. Only admins can post.';
+export const FORUM_LOCKED_MESSAGE_MAX = 200;
+
+export interface ForumSettings {
+  isLocked: boolean;
+  lockedMessage: string;
+}
+
+export function isForumLockedError(message?: string | null): boolean {
+  return Boolean(message && message.toLowerCase().includes('the forum is locked'));
+}
+
 function isMissingTableError(status: number, rawText: string): boolean {
   const lower = rawText.toLowerCase();
   return (
@@ -418,4 +430,64 @@ export async function updateForumReportStatus(
     return { ok: false, error: 'Only an admin can update report status.' };
   }
   return { ok: true, error: null };
+}
+
+export async function fetchForumSettings(): Promise<{
+  ok: boolean;
+  settings: ForumSettings;
+  error: string | null;
+}> {
+  const res = await gw<Array<{ is_locked?: boolean; locked_message?: string | null }>>('/rest/v1/forum_settings', {
+    method: 'GET',
+    query: {
+      id: 'eq.true',
+      select: 'is_locked,locked_message',
+    },
+  });
+  if (!res.ok) {
+    return {
+      ok: false,
+      settings: { isLocked: false, lockedMessage: '' },
+      error: friendlyForumError(res.status, res.rawText, res.error, 'Could not load forum lock status.'),
+    };
+  }
+  const row = Array.isArray(res.data) ? res.data[0] : undefined;
+  const isLocked = Boolean(row?.is_locked);
+  const lockedMessage = typeof row?.locked_message === 'string'
+    ? row.locked_message.trim().slice(0, FORUM_LOCKED_MESSAGE_MAX)
+    : '';
+  return { ok: true, settings: { isLocked, lockedMessage }, error: null };
+}
+
+export async function updateForumSettings(
+  isLocked: boolean,
+  lockedMessage: string,
+): Promise<{ ok: boolean; settings: ForumSettings | null; error: string | null }> {
+  const cleanMessage = isLocked ? lockedMessage.trim().slice(0, FORUM_LOCKED_MESSAGE_MAX) : '';
+  const payload = {
+    is_locked: Boolean(isLocked),
+    locked_message: cleanMessage ? cleanMessage : null,
+  };
+  const res = await gw<Array<{ is_locked?: boolean; locked_message?: string | null }>>('/rest/v1/forum_settings', {
+    method: 'PATCH',
+    query: { id: 'eq.true' },
+    prefer: 'return=representation',
+    body: payload,
+  });
+  if (!res.ok) {
+    return {
+      ok: false,
+      settings: null,
+      error: friendlyForumError(res.status, res.rawText, res.error, 'Only an admin can change the forum lock.'),
+    };
+  }
+  if (Array.isArray(res.data) && res.data.length === 0) {
+    return { ok: false, settings: null, error: 'Only an admin can change the forum lock.' };
+  }
+  const row = Array.isArray(res.data) ? res.data[0] : undefined;
+  const nextLocked = typeof row?.is_locked === 'boolean' ? row.is_locked : Boolean(isLocked);
+  const nextMessage = typeof row?.locked_message === 'string'
+    ? row.locked_message.trim().slice(0, FORUM_LOCKED_MESSAGE_MAX)
+    : '';
+  return { ok: true, settings: { isLocked: nextLocked, lockedMessage: nextMessage }, error: null };
 }

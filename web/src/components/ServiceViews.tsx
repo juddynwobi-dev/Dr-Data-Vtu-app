@@ -1,6 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { gw, OFFLINE_MESSAGE, verifyVtuCustomer, type GatewayUser } from '../lib/gateway';
 import {
+  CreatePinForAppLockModal,
+  VerifyPinForLockChangeModal,
+  WebAppLockSelector,
+  type WebAppLockMode,
+} from './AppLockControls';
+import {
   ArrowLeft,
   Building2,
   Camera,
@@ -41,6 +47,7 @@ import {
 import { NetworkCircleLogo, NetworkPill, ProviderBadge } from './Badges';
 import { ForumPanel } from './ForumPanel';
 import { CustomerSupportCard, DataPlanTitle, PinConfirmModal } from './Modals';
+import { useForgotPin } from './ForgotPinModal';
 
 interface PurchasePayload {
   serviceType: TransactionRecord['serviceType'];
@@ -1306,7 +1313,14 @@ export const HistoryView: React.FC<{
         ) : (
           visible.map((tx) => {
             const isFunding = (tx.serviceType || '').toUpperCase() === 'WALLET_FUNDING';
-            const subtitle = [tx.recipient, tx.createdAt || tx.orderId || tx.reference].filter(Boolean).join(' • ');
+            const planHint = tx.extraFields?.find(
+              (f) => f.label.toLowerCase() === 'plan' && f.value.trim(),
+            )?.value.trim();
+            const showPlanHint =
+              planHint && !(tx.title || '').toLowerCase().includes(planHint.split(' (')[0].toLowerCase())
+                ? planHint
+                : undefined;
+            const subtitle = [showPlanHint, tx.recipient, tx.createdAt || tx.orderId || tx.reference].filter(Boolean).join(' • ');
             return (
               <div
                 key={tx.listKey || tx.orderId || tx.reference || tx.id}
@@ -1696,6 +1710,10 @@ export const SecurityView: React.FC<{
     permanentAccountLoaded?: boolean;
   };
   darkMode: boolean;
+  appLockMode: WebAppLockMode;
+  hasTransactionPin: boolean;
+  appLockLockedUntilMs: number;
+  appLockError: string | null;
   isCreatingPermanent?: boolean;
   permanentError?: string | null;
   isUploadingAvatar?: boolean;
@@ -1704,6 +1722,10 @@ export const SecurityView: React.FC<{
   onCreatePermanent?: (nin?: string) => void;
   onToggleDark: () => void;
   onLockNow: () => void;
+  onSetAppLockMode: (mode: WebAppLockMode) => void;
+  onVerifyPinWithLockout: (pin: string) => Promise<boolean>;
+  onCreatePinForAppLock: (pin: string, confirmPin: string) => Promise<string | null>;
+  onClearAppLockError: () => void;
   onChangePin: (oldPin: string, newPin: string) => void | Promise<void>;
   onUploadAvatarFile: (file: File) => void;
   onRemoveAvatar: () => void;
@@ -1714,6 +1736,10 @@ export const SecurityView: React.FC<{
 }> = ({
   user,
   darkMode,
+  appLockMode,
+  hasTransactionPin,
+  appLockLockedUntilMs,
+  appLockError,
   isCreatingPermanent = false,
   permanentError = null,
   isUploadingAvatar = false,
@@ -1722,6 +1748,10 @@ export const SecurityView: React.FC<{
   onCreatePermanent,
   onToggleDark,
   onLockNow,
+  onSetAppLockMode,
+  onVerifyPinWithLockout,
+  onCreatePinForAppLock,
+  onClearAppLockError,
   onChangePin,
   onUploadAvatarFile,
   onRemoveAvatar,
@@ -1732,9 +1762,12 @@ export const SecurityView: React.FC<{
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const forgotPin = useForgotPin();
   const [inlineNin, setInlineNin] = useState('');
   const [avatarLoadFailed, setAvatarLoadFailed] = useState(false);
   const [showAvatarSheet, setShowAvatarSheet] = useState(false);
+  const [pendingTurnOffPinCheck, setPendingTurnOffPinCheck] = useState(false);
+  const [pendingCreatePinForLock, setPendingCreatePinForLock] = useState(false);
   const initials = useMemo(
     () =>
       user.fullName
@@ -2189,13 +2222,18 @@ export const SecurityView: React.FC<{
         </div>
       </div>
 
-      <div className="flex justify-end">
+      <div className="flex flex-col items-end gap-1">
         <button
+          type="button"
           onClick={onLockNow}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-navy-outline px-4 py-2 text-xs font-semibold"
+          disabled={appLockMode === 'off' || !hasTransactionPin}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-navy-outline px-4 py-2 text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <Lock className="w-3.5 h-3.5" /> Lock App Now
         </button>
+        {appLockMode === 'off' && (
+          <span className="text-[11px] text-slate-500">Turn on App Lock first</span>
+        )}
       </div>
 
       <div className="rounded-2xl bg-white dark:bg-navy-surface border border-slate-200 dark:border-navy-outline p-6 space-y-4">
@@ -2212,6 +2250,48 @@ export const SecurityView: React.FC<{
           </button>
         </div>
 
+        <WebAppLockSelector
+          mode={appLockMode}
+          onSelectMode={(next) => {
+            if (next === appLockMode) return;
+            if (appLockMode !== 'off' && next === 'off') {
+              onClearAppLockError();
+              setPendingTurnOffPinCheck(true);
+              return;
+            }
+            if (next === 'pin' && !hasTransactionPin) {
+              setPendingCreatePinForLock(true);
+              return;
+            }
+            onSetAppLockMode(next);
+          }}
+        />
+        {pendingTurnOffPinCheck && (
+          <VerifyPinForLockChangeModal
+            lockedUntilMs={appLockLockedUntilMs}
+            errorMessage={appLockError}
+            onVerifyPin={onVerifyPinWithLockout}
+            onSuccess={() => {
+              setPendingTurnOffPinCheck(false);
+              onSetAppLockMode('off');
+            }}
+            onClose={() => {
+              setPendingTurnOffPinCheck(false);
+              onClearAppLockError();
+            }}
+          />
+        )}
+        {pendingCreatePinForLock && (
+          <CreatePinForAppLockModal
+            onSavePin={onCreatePinForAppLock}
+            onCreated={() => {
+              setPendingCreatePinForLock(false);
+              onSetAppLockMode('pin');
+            }}
+            onClose={() => setPendingCreatePinForLock(false)}
+          />
+        )}
+
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -2222,15 +2302,31 @@ export const SecurityView: React.FC<{
           className="pt-3 border-t border-slate-200 dark:border-navy-outline space-y-3"
         >
           <div className="font-semibold text-sm">Change 4-Digit Transaction PIN</div>
-          <div className="grid sm:grid-cols-2 gap-3">
-            <input
-              type="password"
-              maxLength={4}
-              value={oldPin}
-              onChange={(e) => setOldPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-              placeholder="Current PIN"
-              className="rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-4 py-2 text-sm font-mono"
-            />
+          <div className="grid sm:grid-cols-2 gap-3 items-start">
+            <div className="space-y-1">
+              <input
+                type="password"
+                maxLength={4}
+                value={oldPin}
+                onChange={(e) => setOldPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                placeholder="Current PIN"
+                className="w-full rounded-xl border border-slate-300 dark:border-navy-outline bg-transparent px-4 py-2 text-sm font-mono"
+              />
+              {forgotPin && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    forgotPin.openForgotPin(() => {
+                      setOldPin('');
+                      setNewPin('');
+                    })
+                  }
+                  className="min-h-[36px] text-xs font-semibold text-brand hover:underline px-1"
+                >
+                  Forgot PIN?
+                </button>
+              )}
+            </div>
             <input
               type="password"
               maxLength={4}

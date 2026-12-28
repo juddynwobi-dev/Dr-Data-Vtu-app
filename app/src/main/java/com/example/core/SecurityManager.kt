@@ -16,6 +16,17 @@ import java.io.File
 import java.security.MessageDigest
 import java.security.SecureRandom
 
+enum class AppLockMode(val storageValue: String, val label: String) {
+    OFF("off", "Off"),
+    PIN("pin", "PIN"),
+    BIOMETRIC("biometric", "Fingerprint / Face");
+
+    companion object {
+        fun fromStorage(raw: String?): AppLockMode =
+            entries.firstOrNull { it.storageValue.equals(raw?.trim(), ignoreCase = true) } ?: OFF
+    }
+}
+
 class SecureStorage(context: Context) {
     private val appContext = context.applicationContext
     private val prefs: SharedPreferences by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
@@ -115,8 +126,48 @@ class SecureStorage(context: Context) {
             ?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
     }
 
+    // Stores only the chosen App Lock option (never an "unlocked" flag and never the PIN).
+    fun getAppLockMode(userId: String): AppLockMode {
+        if (userId.isBlank()) return AppLockMode.OFF
+        return AppLockMode.fromStorage(prefs.getString("app_lock_mode_$userId", null))
+    }
+
+    fun setAppLockMode(userId: String, mode: AppLockMode) {
+        if (userId.isBlank()) return
+        prefs.edit().putString("app_lock_mode_$userId", mode.storageValue).apply()
+    }
+
+    fun getAppLockFailedAttempts(userId: String): Int {
+        if (userId.isBlank()) return 0
+        return prefs.getInt("app_lock_failed_attempts_$userId", 0).coerceAtLeast(0)
+    }
+
+    fun getAppLockLockedUntilMs(userId: String): Long {
+        if (userId.isBlank()) return 0L
+        return prefs.getLong("app_lock_locked_until_ms_$userId", 0L).coerceAtLeast(0L)
+    }
+
+    fun saveAppLockLockout(userId: String, failedAttempts: Int, lockedUntilMs: Long) {
+        if (userId.isBlank()) return
+        prefs.edit()
+            .putInt("app_lock_failed_attempts_$userId", failedAttempts.coerceAtLeast(0))
+            .putLong("app_lock_locked_until_ms_$userId", lockedUntilMs.coerceAtLeast(0L))
+            .apply()
+    }
+
+    fun clearAppLockLockout(userId: String) {
+        if (userId.isBlank()) return
+        prefs.edit()
+            .remove("app_lock_failed_attempts_$userId")
+            .remove("app_lock_locked_until_ms_$userId")
+            .apply()
+    }
+
     companion object {
         const val SESSION_MAX_AGE_MS = 30L * 60L * 1000L // 30 minutes
+        const val APP_LOCK_BACKGROUND_TIMEOUT_MS = 30_000L // 30 seconds
+        const val APP_LOCK_MAX_ATTEMPTS = 5
+        const val APP_LOCK_LOCKOUT_MS = 15L * 60L * 1000L // 15 minutes
         private const val KEY_SIGNED_IN_AT_MS = "sb_signed_in_at_ms"
         private const val KEY_HAS_SAVED_SESSION = "has_saved_session"
 
@@ -232,6 +283,78 @@ object SecurityGuards {
 
     fun canAuthenticateBiometric(context: Context): Boolean =
         getBiometricAvailability(context) == BiometricAvailability.READY
+
+    private const val STRONG_BIOMETRIC_AUTHENTICATOR =
+        BiometricManager.Authenticators.BIOMETRIC_STRONG
+
+    fun getStrongBiometricAvailability(context: Context): BiometricAvailability {
+        return try {
+            val manager = BiometricManager.from(context)
+            when (manager.canAuthenticate(STRONG_BIOMETRIC_AUTHENTICATOR)) {
+                BiometricManager.BIOMETRIC_SUCCESS -> BiometricAvailability.READY
+                BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> BiometricAvailability.NONE_ENROLLED
+                BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE -> BiometricAvailability.TEMPORARILY_UNAVAILABLE
+                else -> BiometricAvailability.UNAVAILABLE
+            }
+        } catch (_: Throwable) {
+            BiometricAvailability.UNAVAILABLE
+        }
+    }
+
+    fun canAuthenticateStrongBiometric(context: Context): Boolean =
+        getStrongBiometricAvailability(context) == BiometricAvailability.READY
+
+    fun promptStrongBiometric(
+        activity: FragmentActivity,
+        title: String,
+        subtitle: String,
+        negativeButtonText: String = "Use PIN instead",
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit,
+        onUsePin: (() -> Unit)? = null,
+        onCancel: (() -> Unit)? = null,
+        onFinished: (() -> Unit)? = null
+    ) {
+        try {
+            val executor = ContextCompat.getMainExecutor(activity)
+            val prompt = BiometricPrompt(
+                activity,
+                executor,
+                object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                        super.onAuthenticationSucceeded(result)
+                        onFinished?.invoke()
+                        onSuccess()
+                    }
+
+                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                        super.onAuthenticationError(errorCode, errString)
+                        onFinished?.invoke()
+                        when (errorCode) {
+                            BiometricPrompt.ERROR_NEGATIVE_BUTTON -> onUsePin?.invoke()
+                            BiometricPrompt.ERROR_USER_CANCELED,
+                            BiometricPrompt.ERROR_CANCELED -> onCancel?.invoke()
+                            else -> onError(errString.toString())
+                        }
+                    }
+
+                    override fun onAuthenticationFailed() {
+                        super.onAuthenticationFailed()
+                    }
+                }
+            )
+            val info = BiometricPrompt.PromptInfo.Builder()
+                .setTitle(title)
+                .setSubtitle(subtitle)
+                .setAllowedAuthenticators(STRONG_BIOMETRIC_AUTHENTICATOR)
+                .setNegativeButtonText(negativeButtonText)
+                .build()
+            prompt.authenticate(info)
+        } catch (t: Throwable) {
+            onFinished?.invoke()
+            onError(t.message?.takeIf { it.isNotBlank() } ?: "Could not start fingerprint prompt.")
+        }
+    }
 
     fun promptBiometric(
         activity: FragmentActivity,

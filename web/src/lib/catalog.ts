@@ -97,6 +97,7 @@ export const FORUM_LIMITS = {
   replyMax: 3000,
   reportMin: 5,
   reportMax: 500,
+  lockedMessageMax: 200,
 } as const;
 
 export interface ForumReply {
@@ -484,3 +485,288 @@ export function badgeFor(code: string): ProviderBadgeMeta {
     }
   );
 }
+
+const PLAN_EXTRA_KEYS = new Set([
+  'plan',
+  'plan id',
+  'plan code',
+  'plan name',
+  'bundle',
+  'bundle name',
+  'package',
+  'package name',
+  'bouquet',
+  'bouquet name',
+  'variation',
+  'variation code',
+  'product',
+  'product code',
+  'product name',
+  'exam',
+  'tariff',
+]);
+
+function normExtraKey(raw: string): string {
+  return raw.toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function isPurePlanCode(value: string): boolean {
+  const clean = value.trim();
+  if (!clean) return false;
+  if (/^\d+$/.test(clean)) return true;
+  return /^[A-Za-z0-9_-]{1,12}$/.test(clean) && /\d/.test(clean);
+}
+
+function formatDataPlanLabel(plan: DataPlan): string {
+  const size = plan.sizeLabel.trim();
+  const validity = plan.validity.trim().replace(/^validity\s*:\s*/i, '').trim();
+  if (!size && validity && validity.toLowerCase() !== 'live plan') return validity;
+  if (!size) return plan.plan;
+  if (!validity || validity.toLowerCase() === 'live plan') return size;
+  if (size.toLowerCase().includes(validity.toLowerCase())) return size;
+  return `${size} - ${validity}`;
+}
+
+function formatDataPlanDetail(plan: DataPlan): string {
+  const base = formatDataPlanLabel(plan);
+  const cat = plan.category.trim();
+  return cat && !base.toLowerCase().includes(cat.toLowerCase()) ? `${base} (${cat})` : base;
+}
+
+function matchesDataNetwork(plan: DataPlan, txProvider: string, txServiceId: string): boolean {
+  if (txServiceId && plan.serviceId.toLowerCase() === txServiceId.toLowerCase()) return true;
+  if (!txProvider) return true;
+  const normTx = normalizeNetworkCode(txProvider).toLowerCase();
+  const normPlan = normalizeNetworkCode(plan.network || plan.serviceId).toLowerCase();
+  return normTx === normPlan || plan.serviceId.toLowerCase().includes(normTx);
+}
+
+function matchesCableProv(plan: CablePlan, txProvider: string, txServiceId: string): boolean {
+  if (txServiceId && plan.serviceId.toLowerCase() === txServiceId.toLowerCase()) return true;
+  if (!txProvider) return true;
+  return (
+    normalizeCableProvider(txProvider).toLowerCase() ===
+    normalizeCableProvider(plan.provider || plan.serviceId).toLowerCase()
+  );
+}
+
+function matchesExamProv(product: ExamProduct, txProvider: string, txServiceId: string): boolean {
+  if (txServiceId && product.serviceId.toLowerCase() === txServiceId.toLowerCase()) return true;
+  if (!txProvider) return true;
+  return (
+    normalizeExamCode(txProvider).toLowerCase() ===
+    normalizeExamCode(product.code || product.serviceId).toLowerCase()
+  );
+}
+
+function isGenericTxTitle(title: string, provider: string, serviceType: string): boolean {
+  const t = title.replace(/\s+failed$/i, '').trim();
+  if (!t) return true;
+  const normT = normExtraKey(t);
+  const normSvc = normExtraKey(serviceType);
+  const normProv = normExtraKey(provider);
+  if (
+    ['transaction', 'vtu', 'data', 'airtime', 'cable', 'cable tv', 'education', 'exam', 'exam pin', 'electricity', 'power', normSvc].includes(
+      normT,
+    )
+  ) {
+    return true;
+  }
+  if (normProv) {
+    const allowed = [
+      normProv,
+      `${normProv} data`,
+      `${normProv} airtime`,
+      `${normProv} cable`,
+      `${normProv} cable tv`,
+      `${normProv} tv`,
+      `${normProv} education`,
+      `${normProv} exam`,
+      `${normProv} exam pin`,
+      `${normProv} electricity`,
+      `${normProv} power`,
+      `${normProv} ${normSvc}`,
+    ];
+    if (allowed.includes(normT)) return true;
+  }
+  return false;
+}
+
+function displayTxProvider(provider: string, serviceType: string): string {
+  const clean = provider.trim();
+  if (!clean) return '';
+  if (serviceType === 'DATA' || serviceType === 'AIRTIME') {
+    const norm = normalizeNetworkCode(clean);
+    return norm === 'GLO' ? 'Glo' : norm;
+  }
+  if (serviceType === 'CABLE_TV') return normalizeCableProvider(clean);
+  if (serviceType === 'EDUCATION') return normalizeExamCode(clean);
+  if (serviceType === 'ELECTRICITY') return normalizeDiscoCode(clean);
+  return clean;
+}
+
+export function enrichTransactionWithCatalog(
+  tx: TransactionRecord,
+  catalog: LiveVtuCatalog,
+): TransactionRecord {
+  const svc = (tx.serviceType || '').toUpperCase();
+  if (svc === 'WALLET_FUNDING') return tx;
+
+  const extras = tx.extraFields ?? [];
+  const planEntry = extras.find((f) => PLAN_EXTRA_KEYS.has(normExtraKey(f.label)) && f.value.trim());
+  const rawPlanValue = planEntry?.value.trim() ?? '';
+  const txServiceId =
+    extras.find((f) => ['service id', 'serviceid'].includes(normExtraKey(f.label)))?.value.trim() ?? '';
+  const meterType =
+    extras.find((f) => ['meter type', 'metertype'].includes(normExtraKey(f.label)))?.value.trim() ?? '';
+
+  const candidateCode =
+    rawPlanValue || (tx.tokenOrDetails && isPurePlanCode(tx.tokenOrDetails) ? tx.tokenOrDetails.trim() : '');
+
+  let resolvedShort: string | null = null;
+  let resolvedDetail: string | null = null;
+
+  if (svc === 'DATA') {
+    let matched: DataPlan | undefined;
+    if (candidateCode) {
+      const codeLower = candidateCode.toLowerCase();
+      matched =
+        catalog.dataPlans.find((p) => p.plan.toLowerCase() === codeLower && matchesDataNetwork(p, tx.provider, txServiceId)) ??
+        catalog.dataPlans.find((p) => p.id.toLowerCase() === codeLower && matchesDataNetwork(p, tx.provider, txServiceId)) ??
+        catalog.dataPlans.find((p) => p.plan.toLowerCase() === codeLower && Math.abs(p.price - tx.amount) < 0.01);
+      if (!matched) {
+        const byCode = catalog.dataPlans.filter((p) => p.plan.toLowerCase() === codeLower);
+        if (byCode.length === 1) matched = byCode[0];
+      }
+    } else if (tx.amount > 0 && tx.provider) {
+      const byPrice = catalog.dataPlans.filter(
+        (p) => matchesDataNetwork(p, tx.provider, txServiceId) && Math.abs(p.price - tx.amount) < 0.01,
+      );
+      if (byPrice.length === 1) matched = byPrice[0];
+    }
+    if (matched) {
+      resolvedShort = formatDataPlanLabel(matched);
+      resolvedDetail = formatDataPlanDetail(matched);
+    } else if (rawPlanValue && !isPurePlanCode(rawPlanValue)) {
+      resolvedShort = rawPlanValue;
+      resolvedDetail = rawPlanValue;
+    }
+  } else if (svc === 'CABLE_TV') {
+    let matched: CablePlan | undefined;
+    if (candidateCode) {
+      const codeLower = candidateCode.toLowerCase();
+      matched =
+        catalog.cablePlans.find((p) => p.plan.toLowerCase() === codeLower && matchesCableProv(p, tx.provider, txServiceId)) ??
+        catalog.cablePlans.find((p) => p.id.toLowerCase() === codeLower && matchesCableProv(p, tx.provider, txServiceId));
+      if (!matched) {
+        const byCode = catalog.cablePlans.filter((p) => p.plan.toLowerCase() === codeLower);
+        if (byCode.length === 1) matched = byCode[0];
+      }
+    } else if (tx.amount > 0 && tx.provider) {
+      const byPrice = catalog.cablePlans.filter(
+        (p) => matchesCableProv(p, tx.provider, txServiceId) && Math.abs(p.price - tx.amount) < 0.01,
+      );
+      if (byPrice.length === 1) matched = byPrice[0];
+    }
+    if (matched) {
+      resolvedShort = matched.name.trim();
+      resolvedDetail = matched.name.trim();
+    } else if (rawPlanValue && !isPurePlanCode(rawPlanValue)) {
+      resolvedShort = rawPlanValue;
+      resolvedDetail = rawPlanValue;
+    }
+  } else if (svc === 'EDUCATION') {
+    let matched: ExamProduct | undefined;
+    if (candidateCode) {
+      const codeLower = candidateCode.toLowerCase();
+      matched = catalog.examProducts.find(
+        (p) =>
+          (p.plan.toLowerCase() === codeLower || p.code.toLowerCase() === codeLower || p.id.toLowerCase() === codeLower) &&
+          matchesExamProv(p, tx.provider, txServiceId),
+      );
+      if (!matched) {
+        const byCode = catalog.examProducts.filter(
+          (p) => p.plan.toLowerCase() === codeLower || p.code.toLowerCase() === codeLower,
+        );
+        if (byCode.length === 1) matched = byCode[0];
+      }
+    } else if (tx.provider) {
+      const byProv = catalog.examProducts.filter((p) => matchesExamProv(p, tx.provider, txServiceId));
+      if (byProv.length === 1) matched = byProv[0];
+    }
+    if (matched) {
+      resolvedShort = matched.name.trim();
+      resolvedDetail = matched.name.trim();
+    } else if (rawPlanValue && !isPurePlanCode(rawPlanValue)) {
+      resolvedShort = rawPlanValue;
+      resolvedDetail = rawPlanValue;
+    }
+  } else if (svc === 'ELECTRICITY' && meterType) {
+    const formatted = meterType.charAt(0).toUpperCase() + meterType.slice(1);
+    resolvedShort = formatted;
+    resolvedDetail = formatted;
+  }
+
+  const failedSuffix = /\s+failed$/i.test(tx.title) ? ' Failed' : '';
+  const provLabel = displayTxProvider(tx.provider, svc);
+  let newTitle = tx.title;
+  if (isGenericTxTitle(tx.title, tx.provider, svc)) {
+    const base = resolvedShort
+      ? provLabel && !resolvedShort.toLowerCase().includes(provLabel.toLowerCase())
+        ? `${provLabel} ${resolvedShort}`
+        : resolvedShort
+      : svc === 'AIRTIME' && provLabel
+        ? `${provLabel} Airtime`
+        : svc === 'ELECTRICITY' && provLabel
+          ? `${provLabel} Electricity`
+          : svc === 'DATA' && provLabel
+            ? `${provLabel} Data`
+            : svc === 'CABLE_TV' && provLabel
+              ? `${provLabel} Cable TV`
+              : svc === 'EDUCATION' && provLabel
+                ? `${provLabel} Exam PIN`
+                : tx.title || 'Transaction';
+    newTitle = `${base}${failedSuffix}`;
+  }
+
+  let newExtras = extras;
+  if (resolvedDetail) {
+    const next = [...extras];
+    const existingIdx = next.findIndex((f) => PLAN_EXTRA_KEYS.has(normExtraKey(f.label)));
+    if (existingIdx >= 0) {
+      next[existingIdx] = { label: 'Plan', value: resolvedDetail };
+      newExtras = next.filter((f, idx) => idx <= existingIdx || !PLAN_EXTRA_KEYS.has(normExtraKey(f.label)));
+    } else if (svc === 'DATA' || svc === 'CABLE_TV' || svc === 'EDUCATION') {
+      newExtras = [{ label: 'Plan', value: resolvedDetail }, ...next];
+    } else {
+      newExtras = next;
+    }
+  }
+
+  const newToken =
+    resolvedDetail &&
+    tx.tokenOrDetails &&
+    rawPlanValue &&
+    tx.tokenOrDetails.trim().toLowerCase() === rawPlanValue.toLowerCase()
+      ? resolvedDetail
+      : tx.tokenOrDetails;
+
+  if (newTitle === tx.title && newExtras === extras && newToken === tx.tokenOrDetails) {
+    return tx;
+  }
+  return {
+    ...tx,
+    title: newTitle,
+    extraFields: newExtras.length > 0 ? newExtras : undefined,
+    tokenOrDetails: newToken,
+  };
+}
+
+export function enrichTransactionsWithCatalog(
+  transactions: TransactionRecord[],
+  catalog: LiveVtuCatalog,
+): TransactionRecord[] {
+  if (transactions.length === 0) return transactions;
+  return transactions.map((tx) => enrichTransactionWithCatalog(tx, catalog));
+}
+

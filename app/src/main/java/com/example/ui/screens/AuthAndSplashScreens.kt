@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -950,10 +951,12 @@ fun CreatePinScreen(
 fun EnterPinScreen(
     userName: String,
     errorMessage: String?,
+    infoMessage: String? = null,
     onEnterPin: (String) -> Boolean,
     onLogout: () -> Unit
 ) {
     var pin by remember { mutableStateOf("") }
+    val openForgotPin = com.example.ui.components.LocalForgotPinLauncher.current
 
     Box(
         modifier = Modifier
@@ -1001,8 +1004,22 @@ fun EnterPinScreen(
                     modifier = Modifier.fillMaxWidth().testTag("enter_pin_input"),
                     shape = RoundedCornerShape(14.dp)
                 )
+                if (openForgotPin != null) {
+                    TextButton(
+                        onClick = { openForgotPin { pin = "" } },
+                        modifier = Modifier
+                            .align(Alignment.End)
+                            .heightIn(min = 48.dp)
+                            .testTag("forgot_pin_entry_screen_btn")
+                    ) {
+                        Text("Forgot PIN?")
+                    }
+                }
                 errorMessage?.let {
                     Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+                if (errorMessage == null && !infoMessage.isNullOrBlank()) {
+                    Text(infoMessage, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
                 }
                 Button(
                     onClick = { if (!onEnterPin(pin)) pin = "" },
@@ -1023,99 +1040,27 @@ fun EnterPinScreen(
 @Composable
 fun AppLockOverlay(
     userName: String,
-    biometricEnabled: Boolean,
+    appLockMode: com.example.core.AppLockMode,
+    lockedUntilMs: Long,
     errorMessage: String?,
+    infoMessage: String? = null,
+    onBiometricPromptActive: (Boolean) -> Unit,
     onUnlockPin: (String) -> Boolean,
     onUnlockBiometric: () -> Unit,
+    onClearMessages: () -> Unit,
     onLogout: () -> Unit
 ) {
-    val context = LocalContext.current
-    val activity = remember(context) { context.findFragmentActivity() }
-    var pin by remember { mutableStateOf("") }
-
-    Surface(
-        modifier = Modifier
-            .fillMaxSize()
-            .clickable(enabled = true) {},
-        color = MaterialTheme.colorScheme.background
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .safeDrawingPadding()
-                .padding(24.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Card(
-                shape = RoundedCornerShape(28.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier.widthIn(max = 380.dp).padding(24.dp)
-                ) {
-                    DrDataLogoMark(size = 64.dp)
-                    Text("Dr Data Locked", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                    Text(
-                        "Welcome back, $userName. Unlock to access your wallet.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
-                    OutlinedTextField(
-                        value = pin,
-                        onValueChange = {
-                            if (it.length <= 4 && it.all(Char::isDigit)) {
-                                pin = it
-                                if (it.length == 4) {
-                                    if (!onUnlockPin(it)) pin = ""
-                                }
-                            }
-                        },
-                        label = { Text("Enter 4-digit PIN") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = { if (!onUnlockPin(pin)) pin = "" }),
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFontFamily, letterSpacing = 6.sp),
-                        modifier = Modifier.fillMaxWidth().testTag("app_lock_pin_input"),
-                        shape = RoundedCornerShape(14.dp)
-                    )
-                    errorMessage?.let {
-                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                    }
-                    Button(
-                        onClick = { if (!onUnlockPin(pin)) pin = "" },
-                        modifier = Modifier.fillMaxWidth().height(50.dp).testTag("app_lock_unlock_btn"),
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Text("Unlock", fontWeight = FontWeight.Bold)
-                    }
-                    if (biometricEnabled && activity != null && SecurityGuards.canAuthenticateBiometric(activity)) {
-                        OutlinedButton(
-                            onClick = {
-                                SecurityGuards.promptBiometric(
-                                    activity = activity,
-                                    title = "Unlock Dr Data",
-                                    subtitle = "Verify your identity",
-                                    onSuccess = onUnlockBiometric,
-                                    onError = {}
-                                )
-                            },
-                            modifier = Modifier.fillMaxWidth().height(50.dp).testTag("app_lock_biometric_btn")
-                        ) {
-                            Icon(Icons.Filled.Fingerprint, contentDescription = null, modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Unlock with Biometrics")
-                        }
-                    }
-                    TextButton(onClick = onLogout) {
-                        Text("Switch account / Sign out")
-                    }
-                }
-            }
-        }
-    }
+    com.example.ui.components.AppLockScreen(
+        userName = userName,
+        appLockMode = appLockMode,
+        lockedUntilMs = lockedUntilMs,
+        errorMessage = errorMessage,
+        infoMessage = infoMessage,
+        onBiometricPromptActive = onBiometricPromptActive,
+        onUnlockPin = onUnlockPin,
+        onUnlockBiometric = onUnlockBiometric,
+        onClearMessages = onClearMessages,
+        onLogout = onLogout
+    )
 }
+

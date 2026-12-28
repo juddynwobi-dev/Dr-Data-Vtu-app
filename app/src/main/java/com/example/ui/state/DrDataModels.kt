@@ -1,5 +1,6 @@
 package com.example.ui.state
 
+import com.example.core.AppLockMode
 import com.example.core.CablePlan
 import com.example.core.DataPlan
 import com.example.core.ExamProduct
@@ -27,6 +28,7 @@ object ForumLimits {
     const val REPLY_MAX = 3000
     const val REPORT_MIN = 5
     const val REPORT_MAX = 500
+    const val LOCKED_MESSAGE_MAX = 200
 }
 
 data class ForumReply(
@@ -107,6 +109,11 @@ data class DrDataUiState(
     val infoMessage: String? = null,
     val isBalanceHidden: Boolean = false,
     val isAppLocked: Boolean = false,
+    val appLockMode: AppLockMode = AppLockMode.OFF,
+    val appLockFailedAttempts: Int = 0,
+    val appLockLockedUntilMs: Long = 0L,
+    val appLockError: String? = null,
+    val appLockInfo: String? = null,
     val darkModeOverride: Boolean? = null,
     val securityWarning: String? = null,
     val profile: UserProfileEntity? = null,
@@ -139,6 +146,9 @@ data class DrDataUiState(
     val isLoadingForum: Boolean = false,
     val isSubmittingForum: Boolean = false,
     val isForumAdmin: Boolean = false,
+    val isForumLocked: Boolean = false,
+    val forumLockedMessage: String = "",
+    val isUpdatingForumLock: Boolean = false,
     val forumError: String? = null,
     val forumReportsError: String? = null,
     val isLoadingForumReports: Boolean = false,

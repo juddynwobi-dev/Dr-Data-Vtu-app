@@ -7,11 +7,13 @@ import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import java.io.ByteArrayInputStream
 import java.io.File
 import kotlin.math.roundToInt
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.AppLockMode
 import com.example.core.CablePlan
 import com.example.core.DataPlan
 import com.example.core.ExamProduct
@@ -23,6 +25,8 @@ import com.example.core.ProviderCatalog
 import com.example.core.SecureStorage
 import com.example.core.SecurityGuards
 import com.example.core.VariableServiceRate
+import com.example.core.enrichTransactionWithCatalog
+import com.example.core.enrichTransactionsWithCatalog
 import com.example.data.local.BeneficiaryEntity
 import com.example.data.local.DrDataDatabase
 import com.example.data.local.TransactionEntity
@@ -33,6 +37,9 @@ import com.example.data.remote.ForumService
 import com.example.data.remote.GatewayException
 import com.example.data.remote.SupabaseService
 import com.example.data.remote.TokenStore
+import com.example.ui.components.ForgotPinStep
+import com.example.ui.components.ForgotPinUiState
+import com.example.ui.components.maskEmailAddress
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -68,8 +75,19 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
     private var authEmailChangeToken: String? = null
     private var authEmailChangeOldEmail: String = ""
     private var sessionExpiryJob: Job? = null
+    private val _forgotPinState = MutableStateFlow(ForgotPinUiState())
+    val forgotPinState: StateFlow<ForgotPinUiState> = _forgotPinState.asStateFlow()
+    private var forgotPinEmail: String = ""
+    private var forgotPinFailedAttempts: Int = 0
+    private var forgotPinLockedUntilMs: Long = 0L
+    private var forgotPinResendAvailableAtMs: Long = 0L
+    private var forgotPinOnSuccess: (() -> Unit)? = null
     @Volatile
     private var activeSessionSignedInAtMs: Long = 0L
+    @Volatile
+    private var backgroundedAtElapsedMs: Long = 0L
+    @Volatile
+    private var biometricPromptActive: Boolean = false
     private val splashFirstFrame = CompletableDeferred<Unit>()
 
     fun onSplashFirstFrame() {
@@ -138,13 +156,25 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                         secureStorage.clearSession()
                     }
                 })
+                val savedUidForLock = secureStorage.getLastUserId().orEmpty()
+                val loadedLockMode = secureStorage.getAppLockMode(savedUidForLock)
+                var loadedFailedAttempts = secureStorage.getAppLockFailedAttempts(savedUidForLock)
+                var loadedLockedUntilMs = secureStorage.getAppLockLockedUntilMs(savedUidForLock)
+                if (loadedLockedUntilMs > 0L && System.currentTimeMillis() >= loadedLockedUntilMs) {
+                    secureStorage.clearAppLockLockout(savedUidForLock)
+                    loadedFailedAttempts = 0
+                    loadedLockedUntilMs = 0L
+                }
                 StartupBootSnapshot(
                     isLiveBackend = SupabaseService.isLiveConfigured,
                     darkModeOverride = secureStorage.getDarkModeOverride(),
                     securityWarning = SecurityGuards.detectInstrumentationRisk(),
                     savedUid = secureStorage.getLastUserId(),
                     savedAccess = secureStorage.getAccessToken(),
-                    savedSignedInAtMs = secureStorage.getSessionSignInTimestamp()
+                    savedSignedInAtMs = secureStorage.getSessionSignInTimestamp(),
+                    appLockMode = loadedLockMode,
+                    appLockFailedAttempts = loadedFailedAttempts,
+                    appLockLockedUntilMs = loadedLockedUntilMs
                 )
             }
             _uiState.update {
@@ -199,9 +229,15 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                         } else {
                             activeSessionSignedInAtMs = signedInAtMs
                             val hasPin = _uiState.value.hasTransactionPin
+                            val shouldLockOnLaunch = hasPin && boot.appLockMode != AppLockMode.OFF
                             _uiState.update {
                                 it.copy(
-                                    isAppLocked = false,
+                                    appLockMode = boot.appLockMode,
+                                    appLockFailedAttempts = boot.appLockFailedAttempts,
+                                    appLockLockedUntilMs = boot.appLockLockedUntilMs,
+                                    appLockError = null,
+                                    appLockInfo = null,
+                                    isAppLocked = shouldLockOnLaunch,
                                     stage = if (hasPin) AppStage.READY else AppStage.CREATE_PIN
                                 )
                             }
@@ -235,7 +271,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    /** Call when the app returns to the foreground to enforce the 3-hour sign-in window. */
+    /** Call when the app returns to the foreground to enforce the 30-minute sign-in window. */
     fun checkSessionExpiry() {
         val stage = _uiState.value.stage
         if (stage == AppStage.SPLASH || stage == AppStage.AUTH) return
@@ -244,6 +280,61 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             expireSessionToSignIn()
         } else {
             scheduleSessionExpiryTimer(signedInAtMs)
+        }
+    }
+
+    fun setBiometricPromptActive(active: Boolean) {
+        biometricPromptActive = active
+        if (!active) {
+            // Ignore any background timestamp captured while the system biometric dialog was up.
+            backgroundedAtElapsedMs = 0L
+        }
+    }
+
+    fun onAppBackgrounded() {
+        if (biometricPromptActive) return
+        val current = _uiState.value
+        if (current.stage != AppStage.READY) return
+        if (current.appLockMode == AppLockMode.OFF || !current.hasTransactionPin) return
+        if (current.isAppLocked) return
+        backgroundedAtElapsedMs = SystemClock.elapsedRealtime()
+    }
+
+    fun onAppForegrounded() {
+        checkSessionExpiry()
+        syncExpiredAppLockout()
+        val bgAt = backgroundedAtElapsedMs
+        backgroundedAtElapsedMs = 0L
+        if (biometricPromptActive) return
+        val current = _uiState.value
+        if (current.stage != AppStage.READY) return
+        if (current.appLockMode == AppLockMode.OFF || !current.hasTransactionPin) return
+        if (current.isAppLocked) return
+        if (bgAt > 0L && (SystemClock.elapsedRealtime() - bgAt) >= SecureStorage.APP_LOCK_BACKGROUND_TIMEOUT_MS) {
+            _uiState.update {
+                it.copy(
+                    isAppLocked = true,
+                    appLockError = null,
+                    appLockInfo = null
+                )
+            }
+        }
+    }
+
+    private fun syncExpiredAppLockout() {
+        val current = _uiState.value
+        val uid = current.profile?.id ?: return
+        if (current.appLockLockedUntilMs > 0L && System.currentTimeMillis() >= current.appLockLockedUntilMs) {
+            viewModelScope.launch(Dispatchers.IO) {
+                secureStorage.clearAppLockLockout(uid)
+            }
+            _uiState.update {
+                it.copy(
+                    appLockFailedAttempts = 0,
+                    appLockLockedUntilMs = 0L,
+                    appLockError = null
+                )
+            }
         }
     }
 
@@ -287,12 +378,17 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 historyError = null,
                 historyLoaded = false,
                 isAppLocked = false,
+                appLockError = null,
+                appLockInfo = null,
                 showFundSheet = false,
                 showSupportDialog = false,
                 activeReceipt = null,
                 forumTopics = emptyList(),
                 forumReports = emptyList(),
                 isForumAdmin = false,
+                isForumLocked = false,
+                forumLockedMessage = "",
+                isUpdatingForumLock = false,
                 forumError = null,
                 forumReportsError = null,
                 forumLoadedOnce = false,
@@ -405,7 +501,13 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun openReceipt(tx: TransactionEntity?) {
-        _uiState.update { it.copy(activeReceipt = tx) }
+        _uiState.update { current ->
+            current.copy(
+                activeReceipt = tx?.let {
+                    enrichTransactionWithCatalog(it, current.dataPlans, current.cablePlans, current.examProducts)
+                }
+            )
+        }
     }
 
     fun selectTxFilter(filter: TxFilter) {
@@ -775,14 +877,32 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
         withContext(Dispatchers.IO) {
             secureStorage.saveSessionSignInTimestamp(signedInAtMs)
         }
+        val (savedLockMode, savedAttempts, savedLockedUntil) = withContext(Dispatchers.IO) {
+            val mode = secureStorage.getAppLockMode(uid)
+            var attempts = secureStorage.getAppLockFailedAttempts(uid)
+            var lockedUntil = secureStorage.getAppLockLockedUntilMs(uid)
+            if (lockedUntil > 0L && System.currentTimeMillis() >= lockedUntil) {
+                secureStorage.clearAppLockLockout(uid)
+                attempts = 0
+                lockedUntil = 0L
+            }
+            Triple(mode, attempts, lockedUntil)
+        }
         val hasPin = _uiState.value.hasTransactionPin
         _uiState.update {
             it.copy(
                 isLoading = false,
                 stage = if (hasPin) AppStage.READY else AppStage.CREATE_PIN,
+                appLockMode = savedLockMode,
+                appLockFailedAttempts = savedAttempts,
+                appLockLockedUntilMs = savedLockedUntil,
+                appLockError = null,
+                appLockInfo = null,
                 isAppLocked = false
             )
         }
+        backgroundedAtElapsedMs = 0L
+        biometricPromptActive = false
         scheduleSessionExpiryTimer(signedInAtMs)
         pushNotification("Welcome to Dr Data", "Signed in as ${profile.fullName}.")
     }
@@ -864,7 +984,12 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                     vaStatus = remoteUser.vaStatus?.takeIf { s -> s.isNotBlank() },
                     ninVerified = remoteUser.ninVerified,
                     permanentAccountLoaded = true,
-                    transactions = remoteUser.transactionHistory,
+                    transactions = enrichTransactionsWithCatalog(
+                        remoteUser.transactionHistory,
+                        it.dataPlans,
+                        it.cablePlans,
+                        it.examProducts
+                    ),
                     historyLoaded = true,
                     historyError = null,
                     isLoadingHistory = false
@@ -921,7 +1046,12 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 .onSuccess { list ->
                     _uiState.update {
                         it.copy(
-                            transactions = list,
+                            transactions = enrichTransactionsWithCatalog(
+                                list,
+                                it.dataPlans,
+                                it.cablePlans,
+                                it.examProducts
+                            ),
                             isLoadingHistory = false,
                             historyLoaded = true,
                             historyError = null
@@ -973,7 +1103,12 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             )
             current.copy(
                 profile = updatedProfile,
-                transactions = remoteUser.transactionHistory,
+                transactions = enrichTransactionsWithCatalog(
+                    remoteUser.transactionHistory,
+                    current.dataPlans,
+                    current.cablePlans,
+                    current.examProducts
+                ),
                 historyLoaded = true,
                 historyError = null,
                 isLoadingHistory = false
@@ -1261,26 +1396,470 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
         return PinHasher.verifyPin(pin, _uiState.value.transactionPinHash)
     }
 
+    fun createPinForAppLock(
+        pin: String,
+        confirmPin: String,
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit
+    ) {
+        if (pin.length != 4 || !pin.all { it.isDigit() }) {
+            onError("PIN must be exactly 4 digits.")
+            return
+        }
+        if (pin != confirmPin) {
+            onError("PIN confirmation does not match.")
+            return
+        }
+        val profile = _uiState.value.profile
+        if (profile == null) {
+            onError("Session expired. Please sign in again.")
+            return
+        }
+        if (!NetworkUtils.isOnline(getApplication())) {
+            onError(NetworkUtils.OFFLINE_MESSAGE)
+            return
+        }
+        viewModelScope.launch {
+            val hashed = PinHasher.hashPin(pin)
+            SupabaseService.saveTransactionPinHash(profile.id, hashed)
+                .onSuccess { savedHash ->
+                    _uiState.update {
+                        it.copy(
+                            transactionPinHash = savedHash,
+                            pinLoaded = true,
+                            infoMessage = "4-digit Transaction PIN saved.",
+                            errorMessage = null
+                        )
+                    }
+                    onSuccess()
+                }
+                .onFailure { err ->
+                    onError(friendlyFailure(err, "Could not save transaction PIN."))
+                }
+        }
+    }
+
+    fun setAppLockMode(mode: AppLockMode) {
+        val uid = _uiState.value.profile?.id ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            secureStorage.setAppLockMode(uid, mode)
+        }
+        _uiState.update {
+            it.copy(
+                appLockMode = mode,
+                isAppLocked = if (mode == AppLockMode.OFF) false else it.isAppLocked,
+                appLockError = null,
+                appLockInfo = null,
+                infoMessage = when (mode) {
+                    AppLockMode.OFF -> "App Lock turned off."
+                    AppLockMode.PIN -> "App Lock set to PIN."
+                    AppLockMode.BIOMETRIC -> "App Lock set to Fingerprint / Face."
+                }
+            )
+        }
+    }
+
+    fun clearAppLockMessages() {
+        _uiState.update { it.copy(appLockError = null, appLockInfo = null) }
+    }
+
+    fun verifyPinWithLockout(pin: String): Boolean {
+        val current = _uiState.value
+        val uid = current.profile?.id ?: return false
+        val now = System.currentTimeMillis()
+        var attempts = current.appLockFailedAttempts
+        var lockedUntil = current.appLockLockedUntilMs
+
+        if (lockedUntil > 0L && now >= lockedUntil) {
+            attempts = 0
+            lockedUntil = 0L
+            viewModelScope.launch(Dispatchers.IO) { secureStorage.clearAppLockLockout(uid) }
+        }
+        if (lockedUntil > now) {
+            _uiState.update {
+                it.copy(
+                    appLockFailedAttempts = attempts,
+                    appLockLockedUntilMs = lockedUntil,
+                    appLockError = null
+                )
+            }
+            return false
+        }
+        if (verifyPin(pin)) {
+            viewModelScope.launch(Dispatchers.IO) { secureStorage.clearAppLockLockout(uid) }
+            _uiState.update {
+                it.copy(
+                    appLockFailedAttempts = 0,
+                    appLockLockedUntilMs = 0L,
+                    appLockError = null
+                )
+            }
+            return true
+        }
+        val nextAttempts = attempts + 1
+        return if (nextAttempts >= SecureStorage.APP_LOCK_MAX_ATTEMPTS) {
+            val nextLockedUntil = now + SecureStorage.APP_LOCK_LOCKOUT_MS
+            viewModelScope.launch(Dispatchers.IO) {
+                secureStorage.saveAppLockLockout(uid, nextAttempts, nextLockedUntil)
+            }
+            _uiState.update {
+                it.copy(
+                    appLockFailedAttempts = nextAttempts,
+                    appLockLockedUntilMs = nextLockedUntil,
+                    appLockError = null,
+                    appLockInfo = null
+                )
+            }
+            false
+        } else {
+            val remaining = SecureStorage.APP_LOCK_MAX_ATTEMPTS - nextAttempts
+            viewModelScope.launch(Dispatchers.IO) {
+                secureStorage.saveAppLockLockout(uid, nextAttempts, 0L)
+            }
+            _uiState.update {
+                it.copy(
+                    appLockFailedAttempts = nextAttempts,
+                    appLockLockedUntilMs = 0L,
+                    appLockError = "Incorrect PIN. $remaining attempt${if (remaining == 1) "" else "s"} remaining.",
+                    appLockInfo = null
+                )
+            }
+            false
+        }
+    }
+
     fun lockAppNow() {
-        if (!_uiState.value.hasTransactionPin) {
+        val current = _uiState.value
+        if (current.appLockMode == AppLockMode.OFF) {
+            _uiState.update { it.copy(errorMessage = "Turn on App Lock first") }
+            return
+        }
+        if (!current.hasTransactionPin) {
             _uiState.update { it.copy(errorMessage = "Create a 4-digit PIN first to lock the app.") }
             return
         }
-        _uiState.update { it.copy(isAppLocked = true) }
+        backgroundedAtElapsedMs = 0L
+        _uiState.update {
+            it.copy(
+                isAppLocked = true,
+                appLockError = null,
+                appLockInfo = null
+            )
+        }
     }
 
     fun unlockWithPin(pin: String): Boolean {
-        return if (verifyPin(pin)) {
-            _uiState.update { it.copy(isAppLocked = false, errorMessage = null) }
+        return if (verifyPinWithLockout(pin)) {
+            backgroundedAtElapsedMs = 0L
+            _uiState.update {
+                it.copy(
+                    isAppLocked = false,
+                    appLockError = null,
+                    appLockInfo = null,
+                    errorMessage = null
+                )
+            }
             true
         } else {
-            _uiState.update { it.copy(errorMessage = "Incorrect PIN. Try again.") }
             false
         }
     }
 
     fun unlockWithBiometric() {
-        _uiState.update { it.copy(isAppLocked = false, errorMessage = null) }
+        val current = _uiState.value
+        val now = System.currentTimeMillis()
+        if (current.appLockLockedUntilMs > now) return
+        backgroundedAtElapsedMs = 0L
+        _uiState.update {
+            it.copy(
+                isAppLocked = false,
+                appLockError = null,
+                appLockInfo = null,
+                errorMessage = null
+            )
+        }
+    }
+
+    fun openForgotPin(onSuccess: () -> Unit = {}) {
+        forgotPinOnSuccess = onSuccess
+        forgotPinEmail = ""
+        val now = System.currentTimeMillis()
+        if (forgotPinLockedUntilMs > 0L && now >= forgotPinLockedUntilMs) {
+            forgotPinLockedUntilMs = 0L
+            forgotPinFailedAttempts = 0
+        }
+        _forgotPinState.value = ForgotPinUiState(
+            isVisible = true,
+            step = ForgotPinStep.SEND_CODE,
+            maskedEmail = "",
+            isLoadingEmail = true,
+            isBusy = false,
+            errorMessage = null,
+            infoMessage = null,
+            resendAvailableAtMs = forgotPinResendAvailableAtMs,
+            lockedUntilMs = forgotPinLockedUntilMs,
+            failedAttempts = forgotPinFailedAttempts,
+            codeVerifiedForReset = false
+        )
+        viewModelScope.launch {
+            if (!NetworkUtils.isOnline(getApplication())) {
+                _forgotPinState.update {
+                    it.copy(
+                        isLoadingEmail = false,
+                        errorMessage = "You appear to be offline. Connect to the internet and try again."
+                    )
+                }
+                return@launch
+            }
+            SupabaseService.getCurrentUser()
+                .onSuccess { authUser ->
+                    val email = authUser.email?.trim().orEmpty()
+                    if (email.isBlank()) {
+                        _forgotPinState.update {
+                            it.copy(
+                                isLoadingEmail = false,
+                                errorMessage = "No email address found on your account. Please sign in again."
+                            )
+                        }
+                    } else {
+                        forgotPinEmail = email
+                        _forgotPinState.update {
+                            it.copy(
+                                isLoadingEmail = false,
+                                maskedEmail = maskEmailAddress(email),
+                                errorMessage = null
+                            )
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    _forgotPinState.update {
+                        it.copy(
+                            isLoadingEmail = false,
+                            errorMessage = friendlyFailure(err, "Could not load your account email.")
+                        )
+                    }
+                }
+        }
+    }
+
+    fun dismissForgotPin() {
+        forgotPinEmail = ""
+        forgotPinOnSuccess = null
+        _forgotPinState.value = ForgotPinUiState(
+            isVisible = false,
+            resendAvailableAtMs = forgotPinResendAvailableAtMs,
+            lockedUntilMs = forgotPinLockedUntilMs,
+            failedAttempts = forgotPinFailedAttempts,
+            codeVerifiedForReset = false
+        )
+    }
+
+    fun clearForgotPinError() {
+        _forgotPinState.update { if (it.errorMessage != null) it.copy(errorMessage = null) else it }
+    }
+
+    fun sendForgotPinCode() {
+        val now = System.currentTimeMillis()
+        if (forgotPinLockedUntilMs > now) {
+            _forgotPinState.update { it.copy(lockedUntilMs = forgotPinLockedUntilMs) }
+            return
+        }
+        if (forgotPinResendAvailableAtMs > now) {
+            _forgotPinState.update { it.copy(resendAvailableAtMs = forgotPinResendAvailableAtMs) }
+            return
+        }
+        val email = forgotPinEmail.trim()
+        if (email.isBlank()) {
+            _forgotPinState.update { it.copy(errorMessage = "Account email is unavailable. Close and try again.") }
+            return
+        }
+        if (!NetworkUtils.isOnline(getApplication())) {
+            _forgotPinState.update { it.copy(errorMessage = "You appear to be offline. Connect to the internet and try again.") }
+            return
+        }
+        viewModelScope.launch {
+            _forgotPinState.update { it.copy(isBusy = true, errorMessage = null, infoMessage = null) }
+            SupabaseService.sendEmailOtp(email)
+                .onSuccess {
+                    val cooldownUntil = System.currentTimeMillis() + 60_000L
+                    forgotPinResendAvailableAtMs = cooldownUntil
+                    _forgotPinState.update {
+                        it.copy(
+                            isBusy = false,
+                            step = ForgotPinStep.VERIFY_CODE,
+                            resendAvailableAtMs = cooldownUntil,
+                            infoMessage = "Verification code sent to ${it.maskedEmail}.",
+                            errorMessage = null
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _forgotPinState.update {
+                        it.copy(
+                            isBusy = false,
+                            errorMessage = friendlyFailure(err, "Could not send verification code. Please try again.")
+                        )
+                    }
+                }
+        }
+    }
+
+    fun resendForgotPinCode() {
+        sendForgotPinCode()
+    }
+
+    fun verifyForgotPinCode(rawCode: String) {
+        val now = System.currentTimeMillis()
+        if (forgotPinLockedUntilMs > now) {
+            _forgotPinState.update { it.copy(lockedUntilMs = forgotPinLockedUntilMs, errorMessage = null) }
+            return
+        } else if (forgotPinLockedUntilMs > 0L) {
+            forgotPinLockedUntilMs = 0L
+            forgotPinFailedAttempts = 0
+        }
+        val cleanCode = rawCode.filter(Char::isDigit)
+        if (cleanCode.length < 6) {
+            _forgotPinState.update { it.copy(errorMessage = "Enter the full verification code.") }
+            return
+        }
+        val email = forgotPinEmail.trim()
+        if (email.isBlank()) {
+            _forgotPinState.update { it.copy(errorMessage = "Account email is unavailable. Close and try again.") }
+            return
+        }
+        if (!NetworkUtils.isOnline(getApplication())) {
+            _forgotPinState.update { it.copy(errorMessage = "You appear to be offline. Connect to the internet and try again.") }
+            return
+        }
+        viewModelScope.launch {
+            _forgotPinState.update { it.copy(isBusy = true, errorMessage = null, infoMessage = null) }
+            // Verify with type "email" and deliberately discard returned session tokens
+            // so the user's active session and screen remain completely untouched.
+            SupabaseService.verifyOtp(type = "email", email = email, token = cleanCode)
+                .onSuccess {
+                    if (!_forgotPinState.value.isVisible) return@onSuccess
+                    forgotPinFailedAttempts = 0
+                    forgotPinLockedUntilMs = 0L
+                    _forgotPinState.update {
+                        it.copy(
+                            isBusy = false,
+                            step = ForgotPinStep.SET_NEW_PIN,
+                            codeVerifiedForReset = true,
+                            failedAttempts = 0,
+                            lockedUntilMs = 0L,
+                            errorMessage = null,
+                            infoMessage = null
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    val gwErr = err as? GatewayException
+                    val isWrongCodeError = gwErr != null && gwErr.statusCode in setOf(400, 401, 403, 422)
+                    if (isWrongCodeError) {
+                        forgotPinFailedAttempts += 1
+                        if (forgotPinFailedAttempts >= 5) {
+                            val lockUntil = System.currentTimeMillis() + 15 * 60_000L
+                            forgotPinLockedUntilMs = lockUntil
+                            _forgotPinState.update {
+                                it.copy(
+                                    isBusy = false,
+                                    failedAttempts = forgotPinFailedAttempts,
+                                    lockedUntilMs = lockUntil,
+                                    errorMessage = null,
+                                    infoMessage = null
+                                )
+                            }
+                        } else {
+                            _forgotPinState.update {
+                                it.copy(
+                                    isBusy = false,
+                                    failedAttempts = forgotPinFailedAttempts,
+                                    errorMessage = "Incorrect code",
+                                    infoMessage = null
+                                )
+                            }
+                        }
+                    } else {
+                        _forgotPinState.update {
+                            it.copy(
+                                isBusy = false,
+                                errorMessage = friendlyFailure(err, "Could not verify code. Please try again.")
+                            )
+                        }
+                    }
+                }
+        }
+    }
+
+    fun saveResetTransactionPin(newPin: String, confirmPin: String) {
+        val currentForgot = _forgotPinState.value
+        if (!currentForgot.isVisible || !currentForgot.codeVerifiedForReset || currentForgot.step != ForgotPinStep.SET_NEW_PIN) {
+            _forgotPinState.update {
+                it.copy(errorMessage = "Verify the email code before setting a new PIN.")
+            }
+            return
+        }
+        if (newPin.length != 4 || !newPin.all(Char::isDigit)) {
+            _forgotPinState.update { it.copy(errorMessage = "New PIN must be exactly 4 digits.") }
+            return
+        }
+        if (newPin != confirmPin) {
+            _forgotPinState.update { it.copy(errorMessage = "PIN confirmation does not match.") }
+            return
+        }
+        val profile = _uiState.value.profile
+        if (profile == null) {
+            _forgotPinState.update { it.copy(errorMessage = "Session expired. Please sign in again.") }
+            return
+        }
+        if (!NetworkUtils.isOnline(getApplication())) {
+            _forgotPinState.update { it.copy(errorMessage = "You appear to be offline. Connect to the internet and try again.") }
+            return
+        }
+        viewModelScope.launch {
+            _forgotPinState.update { it.copy(isBusy = true, errorMessage = null, infoMessage = null) }
+            val hashed = PinHasher.hashPin(newPin)
+            SupabaseService.saveTransactionPinHash(profile.id, hashed)
+                .onSuccess { savedHash ->
+                    val onSuccess = forgotPinOnSuccess
+                    forgotPinOnSuccess = null
+                    forgotPinEmail = ""
+                    forgotPinFailedAttempts = 0
+                    forgotPinLockedUntilMs = 0L
+                    _forgotPinState.value = ForgotPinUiState(
+                        isVisible = false,
+                        resendAvailableAtMs = forgotPinResendAvailableAtMs,
+                        lockedUntilMs = 0L,
+                        failedAttempts = 0,
+                        codeVerifiedForReset = false
+                    )
+                    viewModelScope.launch(Dispatchers.IO) {
+                        secureStorage.clearAppLockLockout(profile.id)
+                    }
+                    _uiState.update {
+                        it.copy(
+                            transactionPinHash = savedHash,
+                            pinLoaded = true,
+                            appLockFailedAttempts = 0,
+                            appLockLockedUntilMs = 0L,
+                            appLockError = null,
+                            appLockInfo = "PIN reset successfully",
+                            infoMessage = "PIN reset successfully",
+                            errorMessage = null
+                        )
+                    }
+                    onSuccess?.invoke()
+                }
+                .onFailure { err ->
+                    _forgotPinState.update {
+                        it.copy(
+                            isBusy = false,
+                            errorMessage = friendlyFailure(err, "Could not save new Transaction PIN.")
+                        )
+                    }
+                }
+        }
     }
 
     fun syncLivePrices(silent: Boolean = false) {
@@ -1407,6 +1986,15 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                         examProducts = mappedExams,
                         airtimeRates = mappedAirtime,
                         electricityRates = mappedElectricity,
+                        transactions = enrichTransactionsWithCatalog(
+                            it.transactions,
+                            mappedData,
+                            mappedCable,
+                            mappedExams
+                        ),
+                        activeReceipt = it.activeReceipt?.let { rx ->
+                            enrichTransactionWithCatalog(rx, mappedData, mappedCable, mappedExams)
+                        },
                         lastPriceSyncLabel = "Live prices updated $ts ($totalPlans plans)"
                     )
                 }
@@ -1621,21 +2209,32 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                             else -> "Purchase failed: $msg"
                         }
                     }
-                    val failedTx = TransactionEntity(
-                        id = UUID.randomUUID().toString(),
-                        userId = profile.id,
-                        reference = reference,
-                        serviceType = serviceType,
-                        provider = provider,
-                        recipient = recipient,
-                        amount = amount,
-                        discountOrCashback = 0.0,
-                        status = "FAILED",
-                        timestamp = System.currentTimeMillis(),
-                        tokenOrDetails = failureMsg,
-                        customerName = customerName,
-                        title = "$title Failed",
-                        createdAt = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()).format(Date())
+                    val rawFailedExtras = buildList {
+                        if (!planCode.isNullOrBlank()) add("Plan" to planCode)
+                        if (quantity != null && quantity > 0) add("Quantity" to quantity.toString())
+                        if (!meterType.isNullOrBlank()) add("Meter Type" to meterType.replaceFirstChar { it.uppercase() })
+                    }
+                    val failedTx = enrichTransactionWithCatalog(
+                        TransactionEntity(
+                            id = UUID.randomUUID().toString(),
+                            userId = profile.id,
+                            reference = reference,
+                            serviceType = serviceType,
+                            provider = provider,
+                            recipient = recipient,
+                            amount = amount,
+                            discountOrCashback = 0.0,
+                            status = "FAILED",
+                            timestamp = System.currentTimeMillis(),
+                            tokenOrDetails = failureMsg,
+                            customerName = customerName,
+                            title = "$title Failed",
+                            createdAt = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()).format(Date()),
+                            extraFields = rawFailedExtras
+                        ),
+                        _uiState.value.dataPlans,
+                        _uiState.value.cablePlans,
+                        _uiState.value.examProducts
                     )
                     refreshRemoteData(profile.id)
                     val latestProfile = withContext(Dispatchers.IO) {
@@ -1663,21 +2262,32 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
 
             // Never add cashback to the balance locally — the server credits cashback and
             // refreshRemoteData pulls the authoritative balance from users.wallet_balance.
-            val tx = TransactionEntity(
-                id = UUID.randomUUID().toString(),
-                userId = profile.id,
-                reference = reference,
-                serviceType = serviceType,
-                provider = provider,
-                recipient = recipient,
-                amount = amount,
-                discountOrCashback = cashbackPreview,
-                status = "SUCCESS",
-                timestamp = System.currentTimeMillis(),
-                tokenOrDetails = tokenOrDetails,
-                customerName = customerName,
-                title = title,
-                createdAt = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()).format(Date())
+            val rawLocalExtras = buildList {
+                if (!planCode.isNullOrBlank()) add("Plan" to planCode)
+                if (quantity != null && quantity > 0) add("Quantity" to quantity.toString())
+                if (!meterType.isNullOrBlank()) add("Meter Type" to meterType.replaceFirstChar { it.uppercase() })
+            }
+            val tx = enrichTransactionWithCatalog(
+                TransactionEntity(
+                    id = UUID.randomUUID().toString(),
+                    userId = profile.id,
+                    reference = reference,
+                    serviceType = serviceType,
+                    provider = provider,
+                    recipient = recipient,
+                    amount = amount,
+                    discountOrCashback = cashbackPreview,
+                    status = "SUCCESS",
+                    timestamp = System.currentTimeMillis(),
+                    tokenOrDetails = tokenOrDetails,
+                    customerName = customerName,
+                    title = title,
+                    createdAt = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()).format(Date()),
+                    extraFields = rawLocalExtras
+                ),
+                _uiState.value.dataPlans,
+                _uiState.value.cablePlans,
+                _uiState.value.examProducts
             )
             val beneficiaryCategory = when (serviceType) {
                 "AIRTIME", "DATA" -> "PHONE"
@@ -2806,6 +3416,9 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                     isLoadingForum = false,
                     forumTopics = emptyList(),
                     isForumAdmin = false,
+                    isForumLocked = false,
+                    forumLockedMessage = "",
+                    isUpdatingForumLock = false,
                     forumError = "Please sign in to access the Community Forum."
                 )
             }
@@ -2818,12 +3431,25 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingForum = true, forumError = null) }
             val isAdmin = ForumService.checkIsAdmin(currentUid)
+            val settingsRes = ForumService.fetchForumSettings()
+            val lockSettings = settingsRes.getOrNull()
+            if (lockSettings != null) {
+                _uiState.update {
+                    it.copy(
+                        isForumAdmin = isAdmin,
+                        isForumLocked = lockSettings.isLocked,
+                        forumLockedMessage = if (lockSettings.isLocked) lockSettings.lockedMessage else ""
+                    )
+                }
+            }
             val postsRes = ForumService.fetchPosts()
             if (postsRes.isFailure) {
                 _uiState.update {
                     it.copy(
                         isLoadingForum = false,
                         isForumAdmin = isAdmin,
+                        isForumLocked = lockSettings?.isLocked ?: it.isForumLocked,
+                        forumLockedMessage = lockSettings?.let { s -> if (s.isLocked) s.lockedMessage else "" } ?: it.forumLockedMessage,
                         forumError = postsRes.exceptionOrNull()?.message ?: "Could not load forum posts.",
                         forumLoadedOnce = true
                     )
@@ -2836,6 +3462,8 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                     it.copy(
                         isLoadingForum = false,
                         isForumAdmin = isAdmin,
+                        isForumLocked = lockSettings?.isLocked ?: it.isForumLocked,
+                        forumLockedMessage = lockSettings?.let { s -> if (s.isLocked) s.lockedMessage else "" } ?: it.forumLockedMessage,
                         forumError = repliesRes.exceptionOrNull()?.message ?: "Could not load replies.",
                         forumLoadedOnce = true
                     )
@@ -2848,6 +3476,8 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                     it.copy(
                         isLoadingForum = false,
                         isForumAdmin = isAdmin,
+                        isForumLocked = lockSettings?.isLocked ?: it.isForumLocked,
+                        forumLockedMessage = lockSettings?.let { s -> if (s.isLocked) s.lockedMessage else "" } ?: it.forumLockedMessage,
                         forumError = likesRes.exceptionOrNull()?.message ?: "Could not load likes.",
                         forumLoadedOnce = true
                     )
@@ -2892,6 +3522,8 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(
                     isLoadingForum = false,
                     isForumAdmin = isAdmin,
+                    isForumLocked = lockSettings?.isLocked ?: it.isForumLocked,
+                    forumLockedMessage = lockSettings?.let { s -> if (s.isLocked) s.lockedMessage else "" } ?: it.forumLockedMessage,
                     forumTopics = topics,
                     forumError = null,
                     forumLoadedOnce = true
@@ -2899,6 +3531,66 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             }
             if (isAdmin) {
                 loadForumReports()
+            }
+        }
+    }
+
+    private fun refreshForumLockSettings() {
+        if (!requireOnline()) return
+        viewModelScope.launch {
+            val res = ForumService.fetchForumSettings()
+            res.onSuccess { settings ->
+                _uiState.update {
+                    it.copy(
+                        isForumLocked = settings.isLocked,
+                        forumLockedMessage = if (settings.isLocked) settings.lockedMessage else ""
+                    )
+                }
+            }
+        }
+    }
+
+    private fun handleForumMutationError(msg: String, updateForumError: Boolean = false) {
+        _uiState.update {
+            it.copy(
+                errorMessage = msg,
+                forumError = if (updateForumError) msg else it.forumError
+            )
+        }
+        if (ForumService.isForumLockedError(msg)) {
+            refreshForumLockSettings()
+        }
+    }
+
+    fun setForumLocked(isLocked: Boolean, lockedMessage: String, onDone: (Boolean) -> Unit = {}) {
+        if (!_uiState.value.isForumAdmin) {
+            _uiState.update { it.copy(errorMessage = "Only an admin can change the forum lock.") }
+            onDone(false)
+            return
+        }
+        val cleanMessage = if (isLocked) lockedMessage.trim().take(ForumLimits.LOCKED_MESSAGE_MAX) else ""
+        if (!requireOnline()) {
+            onDone(false)
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isUpdatingForumLock = true, errorMessage = null) }
+            val res = ForumService.updateForumSettings(isLocked, cleanMessage)
+            _uiState.update { it.copy(isUpdatingForumLock = false) }
+            res.onSuccess { updated ->
+                _uiState.update {
+                    it.copy(
+                        isForumLocked = updated.isLocked,
+                        forumLockedMessage = if (updated.isLocked) updated.lockedMessage else "",
+                        statusBanner = if (updated.isLocked) "Forum locked." else "Forum unlocked."
+                    )
+                }
+                onDone(true)
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(errorMessage = err.message ?: "Could not update forum lock status.")
+                }
+                onDone(false)
             }
         }
     }
@@ -2942,7 +3634,7 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { it.copy(isSubmittingForum = false) }
             if (res.isFailure) {
                 val msg = res.exceptionOrNull()?.message ?: "Could not publish post."
-                _uiState.update { it.copy(errorMessage = msg, forumError = msg) }
+                handleForumMutationError(msg, updateForumError = !ForumService.isForumLockedError(msg))
                 return@launch
             }
             _uiState.update { it.copy(statusBanner = "Topic posted to Community Forum.") }
@@ -2967,7 +3659,8 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             val res = ForumService.updatePost(postId, cleanTitle, category, cleanBody)
             _uiState.update { it.copy(isSubmittingForum = false) }
             if (res.isFailure) {
-                _uiState.update { it.copy(errorMessage = res.exceptionOrNull()?.message ?: "Could not update post.") }
+                val msg = res.exceptionOrNull()?.message ?: "Could not update post."
+                handleForumMutationError(msg)
                 return@launch
             }
             _uiState.update { it.copy(statusBanner = "Post updated.") }
@@ -3017,7 +3710,8 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             val res = ForumService.createReply(topicId, clean)
             _uiState.update { it.copy(isSubmittingForum = false) }
             if (res.isFailure) {
-                _uiState.update { it.copy(errorMessage = res.exceptionOrNull()?.message ?: "Could not post reply.") }
+                val msg = res.exceptionOrNull()?.message ?: "Could not post reply."
+                handleForumMutationError(msg)
                 return@launch
             }
             loadForum()
@@ -3036,7 +3730,8 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             val res = ForumService.updateReply(replyId, clean)
             _uiState.update { it.copy(isSubmittingForum = false) }
             if (res.isFailure) {
-                _uiState.update { it.copy(errorMessage = res.exceptionOrNull()?.message ?: "Could not update reply.") }
+                val msg = res.exceptionOrNull()?.message ?: "Could not update reply."
+                handleForumMutationError(msg)
                 return@launch
             }
             _uiState.update { it.copy(statusBanner = "Reply updated.") }
@@ -3159,6 +3854,8 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
         sessionExpiryJob?.cancel()
         sessionExpiryJob = null
         activeSessionSignedInAtMs = 0L
+        backgroundedAtElapsedMs = 0L
+        biometricPromptActive = false
         viewModelScope.launch {
             SupabaseService.signOut()
             recoveryAccessToken = null
@@ -3186,7 +3883,18 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                     historyError = null,
                     historyLoaded = false,
                     isAppLocked = false,
+                    appLockError = null,
+                    appLockInfo = null,
                     activeReceipt = null,
+                    forumTopics = emptyList(),
+                    forumReports = emptyList(),
+                    isForumAdmin = false,
+                    isForumLocked = false,
+                    forumLockedMessage = "",
+                    isUpdatingForumLock = false,
+                    forumError = null,
+                    forumReportsError = null,
+                    forumLoadedOnce = false,
                     statusBanner = null,
                     errorMessage = null
                 )
@@ -3212,7 +3920,11 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
             sessionExpiryJob?.cancel()
             sessionExpiryJob = null
             activeSessionSignedInAtMs = 0L
+            backgroundedAtElapsedMs = 0L
+            biometricPromptActive = false
             secureStorage.clearSession()
+            secureStorage.setAppLockMode(profile.id, AppLockMode.OFF)
+            secureStorage.clearAppLockLockout(profile.id)
             withContext(Dispatchers.IO) {
                 activeDb?.userProfileDao()?.clearAll()
             }
@@ -3237,6 +3949,15 @@ class DrDataViewModel(application: Application) : AndroidViewModel(application) 
                     isLoadingHistory = false,
                     historyError = null,
                     historyLoaded = false,
+                    forumTopics = emptyList(),
+                    forumReports = emptyList(),
+                    isForumAdmin = false,
+                    isForumLocked = false,
+                    forumLockedMessage = "",
+                    isUpdatingForumLock = false,
+                    forumError = null,
+                    forumReportsError = null,
+                    forumLoadedOnce = false,
                     errorMessage = null,
                     infoMessage = "Account deleted successfully."
                 )
@@ -3253,6 +3974,9 @@ private data class StartupBootSnapshot(
     val securityWarning: String?,
     val savedUid: String?,
     val savedAccess: String?,
-    val savedSignedInAtMs: Long
+    val savedSignedInAtMs: Long,
+    val appLockMode: AppLockMode,
+    val appLockFailedAttempts: Int,
+    val appLockLockedUntilMs: Long
 )
 

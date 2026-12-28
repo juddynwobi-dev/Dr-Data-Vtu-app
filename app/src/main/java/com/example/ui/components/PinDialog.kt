@@ -161,6 +161,7 @@ fun PinConfirmDialog(
     var useFingerprintMode by remember { mutableStateOf(canUseBiometrics) }
     var pin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    var infoMsg by remember { mutableStateOf<String?>(null) }
     var keypadVisible by remember { mutableStateOf(true) }
 
     LaunchedEffect(canUseBiometrics) {
@@ -266,6 +267,7 @@ fun PinConfirmDialog(
                             summaryValidity = summaryValidity,
                             pin = pin,
                             errorMessage = error,
+                            infoMessage = infoMsg,
                             canUseBiometrics = canUseBiometrics,
                             biometricHint = biometricHint,
                             keypadVisible = keypadVisible,
@@ -274,6 +276,7 @@ fun PinConfirmDialog(
                                 if (pin.length < 4) {
                                     pin += digit
                                     error = null
+                                    infoMsg = null
                                 }
                             },
                             onBackspace = {
@@ -285,11 +288,17 @@ fun PinConfirmDialog(
                             onSubmit = { submitPin() },
                             onUseFingerprint = {
                                 error = null
+                                infoMsg = null
                                 userChosePin = false
                                 useFingerprintMode = true
                                 launchBiometricPrompt()
                             },
-                            onDismiss = onDismiss
+                            onDismiss = onDismiss,
+                            onResetPinSuccess = {
+                                error = null
+                                pin = ""
+                                infoMsg = "PIN reset successfully"
+                            }
                         )
                     }
                 }
@@ -619,6 +628,7 @@ private fun PinPaymentContent(
     summaryValidity: String? = null,
     pin: String,
     errorMessage: String?,
+    infoMessage: String? = null,
     canUseBiometrics: Boolean,
     biometricHint: String? = null,
     keypadVisible: Boolean,
@@ -627,8 +637,10 @@ private fun PinPaymentContent(
     onBackspace: () -> Unit,
     onSubmit: () -> Unit,
     onUseFingerprint: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onResetPinSuccess: () -> Unit = {}
 ) {
+    val openForgotPin = LocalForgotPinLauncher.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -724,6 +736,15 @@ private fun PinPaymentContent(
                     style = MaterialTheme.typography.bodySmall,
                     textAlign = TextAlign.Center
                 )
+            } else if (!infoMessage.isNullOrBlank()) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = infoMessage,
+                    color = SheetEmerald,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center
+                )
             }
             Spacer(Modifier.height(22.dp))
             Button(
@@ -742,6 +763,21 @@ private fun PinPaymentContent(
                     .testTag("pin_confirm_submit_btn")
             ) {
                 Text("Verify PIN", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            }
+            if (openForgotPin != null) {
+                TextButton(
+                    onClick = { openForgotPin(onResetPinSuccess) },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("forgot_pin_payment_btn")
+                ) {
+                    Text(
+                        text = "Forgot PIN?",
+                        color = SheetEmerald,
+                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
             }
             if (canUseBiometrics) {
                 Spacer(Modifier.height(8.dp))
@@ -944,6 +980,7 @@ fun ChangePinDialog(
     var oldPin by remember { mutableStateOf("") }
     var newPin by remember { mutableStateOf("") }
     var confirmPin by remember { mutableStateOf("") }
+    val openForgotPin = LocalForgotPinLauncher.current
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -959,6 +996,17 @@ fun ChangePinDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("old_pin_input")
                 )
+                if (openForgotPin != null) {
+                    TextButton(
+                        onClick = { openForgotPin(onDismiss) },
+                        modifier = Modifier
+                            .align(Alignment.Start)
+                            .heightIn(min = 48.dp)
+                            .testTag("forgot_pin_change_dialog_btn")
+                    ) {
+                        Text("Forgot PIN?")
+                    }
+                }
                 OutlinedTextField(
                     value = newPin,
                     onValueChange = { if (it.length <= 4 && it.all(Char::isDigit)) newPin = it },

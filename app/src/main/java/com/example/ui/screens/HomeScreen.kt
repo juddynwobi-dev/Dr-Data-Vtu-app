@@ -1186,9 +1186,16 @@ fun TransactionRowCard(
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(tx.title.ifBlank { "Transaction" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val subtitle = listOf(tx.recipient, tx.createdAt.ifBlank { tx.orderId.ifBlank { tx.reference } })
-                    .filter { it.isNotBlank() }
-                    .joinToString(" • ")
+                val planHint = tx.extraFields.firstOrNull { (k, v) ->
+                    k.equals("Plan", ignoreCase = true) && v.isNotBlank()
+                }?.second?.takeIf { planText ->
+                    !tx.title.contains(planText.substringBefore(" ("), ignoreCase = true)
+                }
+                val subtitle = listOfNotNull(
+                    planHint,
+                    tx.recipient.takeIf { it.isNotBlank() },
+                    tx.createdAt.ifBlank { tx.orderId.ifBlank { tx.reference } }.takeIf { it.isNotBlank() }
+                ).joinToString(" • ")
                 if (subtitle.isNotBlank()) {
                     Text(
                         subtitle,
